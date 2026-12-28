@@ -25,6 +25,7 @@ class ApiError(Exception):
         self.status, self.code, self.message = status, code, message
         self.details = details
         self.headers = headers
+        self.filter_actions = []  # for the audit log, when a filter rejected the call
         self.extra = extra  # more top-level fields, such as call_id
 
 

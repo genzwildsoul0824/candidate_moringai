@@ -41,6 +41,8 @@ curl -X PUT http://localhost:8000/admin/tools/lookup \
 | `url` | Yes | Where the gateway sends the call |
 | `input_schema` | Yes | JSON Schema, draft 2020-12. `$ref` may only point inside the schema |
 | `retry_safe` | Yes | Whether running the tool twice is harmless. If false, a timeout, dropped connection or 5xx is not retried |
+| `output_schema` | No | JSON Schema the tool's answer must match. Without it, any shape is accepted |
+| `filters` | No | Changes a filter's mode for this tool, for example `{"injection": "flag"}`. See Safety filters |
 | `default_allowed` | No, default false | Every agent may use the tool, unless the admin blocks that agent |
 | `max_concurrency` | No, default 5 | Most calls in flight at once (_enforcement planned_) |
 | `timeout_ms` | No, default `TOOL_TIMEOUT_MS` | Time limit for one attempt |
@@ -78,7 +80,8 @@ curl -X POST http://localhost:8000/calls \
 
 ```json
 {"call_id": "4c2f...", "tool": "echo", "status": "succeeded", "attempts": 1,
- "outcome_unknown": false, "result": {"echo": {"message": "hello"}}, "error": null}
+ "outcome_unknown": false, "result": {"echo": {"message": "hello"}}, "error": null,
+ "filter_actions": []}
 ```
 
 - `status` is `pending`, `running`, `succeeded` or `failed`.
@@ -96,10 +99,10 @@ curl -X POST http://localhost:8000/calls \
 {"error": {"code": "tool_failed", "message": "The tool may or may not have done the work: check before trying again",
            "details": {"reason": "timeout", "tool_status": null}},
  "request_id": "9f1c...", "call_id": "4c2f...", "tool": "slow", "status": "failed",
- "attempts": 1, "outcome_unknown": true}
+ "attempts": 1, "outcome_unknown": true, "filter_actions": []}
 ```
 
-- `reason` is `timeout`, `connection_failed`, `connection_dropped`, `tool_error`, `tool_rejected`, `bad_response`, `gateway_crashed` or `internal_error`.
+- `reason` is `timeout`, `connection_failed`, `connection_dropped`, `tool_error`, `tool_rejected`, `bad_response`, `output_blocked`, `gateway_crashed` or `internal_error`.
 - `outcome_unknown: true` means the tool may have done the work. Check the tool's own system, then use a **new** key to try again.
 
 ### Look up a call
@@ -136,8 +139,28 @@ Every error has the same shape. `call_id` is added once a call has started.
 | Same key, different input | 409 | `idempotency_key_reused` |
 | Tool at capacity | 503 | `tool_busy`, with `Retry-After` (_planned_) |
 | Circuit open | 503 | `circuit_open`, with `Retry-After` (_planned_) |
-| Blocked by an input filter | 422 | `blocked_by_filter` (_planned_) |
-| Body too large or too deep | 413 | `body_too_large` (_planned_) |
+| Blocked by an input filter | 422 | `blocked_by_filter` |
+| Body too large or too deep | 413 | `body_too_large` |
+| Tool ran, but its output was blocked | 502 | `output_blocked` |
+
+### Safety filters
+
+| Filter | Checks | Modes (default first) |
+|---|---|---|
+| `size_limit` | Request body: 256 KB (`MAX_BODY_BYTES`) and 20 levels (`MAX_JSON_DEPTH`) | Always blocks |
+| `url_guard` | Input: internal addresses, names that resolve to them, and schemes other than http and https | `block`, `flag`, `off` |
+| `injection` | Input: path traversal, shell and SQL patterns | `block`, `flag`, `off` |
+| `output_size` | Output: 1 MB (`MAX_OUTPUT_BYTES`) and the same nesting limit | Always blocks |
+| `output_shape` | Output: does it match `output_schema`? | `block`, `flag`, `off` |
+| `prompt_injection` | Output: text such as "ignore previous instructions" | `block`, `flag`, `off` |
+| `personal_data` | Output: emails and phone numbers become `[email]` and `[phone]` | `mask`, `off` |
+
+- Every action is audited, for example `{"filter": "injection", "action": "flag", "reason": "q: SQL pattern"}`. Actions on an admitted call are also in its response, as `filter_actions`.
+- **Input blocked:** 422 `blocked_by_filter`. The tool was not called.
+- **Output blocked:** 502 `output_blocked`. **The tool did run**, so do not simply send the call again.
+- A filter that crashes blocks the call.
+- The audit log is always masked, even for a tool with `personal_data` off.
+- A URL whose host cannot be resolved is blocked. To test without DNS, use a public IP such as `http://93.184.215.14/`.
 
 ### Crash and restart
 
@@ -198,3 +221,4 @@ Stub tools run at `http://localhost:9000`.
 - Step 4: permissions, default tools and the rate limit are live. `GET /tools` now includes `allowed`.
 - Step 5: idempotency, retries and call lookup are live. `Idempotency-Key` is required.
 - Step 7: crash recovery, the audit log and `/audit/verify` are live.
+- Step 8: safety filters are live. Responses now include `filter_actions`.

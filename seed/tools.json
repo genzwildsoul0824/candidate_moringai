@@ -63,7 +63,19 @@
         ],
         "additionalProperties": false
       },
-      "retry_safe": true
+      "retry_safe": true,
+      "output_schema": {
+        "type": "object",
+        "properties": {
+          "content": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "content"
+        ],
+        "additionalProperties": false
+      }
     },
     "delete-record": {
       "url": "http://stubs:9000/delete-record",

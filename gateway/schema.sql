@@ -2,6 +2,8 @@ CREATE TABLE IF NOT EXISTS tools (
     name            text PRIMARY KEY,
     url             text NOT NULL,
     input_schema    jsonb NOT NULL,
+    output_schema   jsonb,                       -- NULL: any shape is accepted
+    filters         jsonb NOT NULL DEFAULT '{}', -- filter name -> mode, where not the default
     retry_safe      boolean NOT NULL,
     default_allowed boolean NOT NULL,  -- every agent may use it, unless a rule says otherwise
     max_concurrency integer NOT NULL CHECK (max_concurrency > 0),
@@ -31,6 +33,7 @@ CREATE TABLE IF NOT EXISTS calls (
     attempts        integer NOT NULL DEFAULT 0,
     result          json,  -- json, not jsonb: keeps the tool's answer exactly, even \u0000
     error           json,
+    filter_actions  json NOT NULL DEFAULT '[]',
     outcome_unknown boolean NOT NULL DEFAULT false,
     admitted_at     timestamptz NOT NULL,
     finished_at     timestamptz,
@@ -51,6 +54,7 @@ CREATE TABLE IF NOT EXISTS audit_log (
     outcome     text NOT NULL, -- succeeded | failed | rejected
     detail      text,          -- why it failed or was rejected
     output      text,          -- masked
+    filters     text NOT NULL, -- JSON list: what each filter blocked, flagged or masked
     attempts    integer NOT NULL,
     started_at  timestamptz NOT NULL,
     finished_at timestamptz NOT NULL,

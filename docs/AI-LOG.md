@@ -66,10 +66,32 @@ The function's own arguments are now positional-only, so the names can no longer
 
 ---
 
+## Entry 4: ten bad URLs could hold a call for 20 seconds
+
+**What I asked for**
+
+A filter that blocks internal URLs.
+
+**What it got wrong**
+
+It looked up each host name one after another, with up to 2 seconds for each. One call with 10 bad URLs could wait 20 seconds.
+
+**How it was caught**
+
+A speed test with hostile text took 4 seconds. Measuring showed it was waiting for DNS, not working, which led to the one-by-one lookups.
+
+**What changed**
+
+All URLs in a call are checked at the same time, and a new test covers it.
+
+---
+
 ## Decisions I made myself
 
 - **Critical actions need different handling from safe ones.** I raised this with the payment example, and it led to `retry_safe`.
 - **Check a tool's status before retrying.** This was my idea. We postponed it as an optional `status_url` so the core features come first.
 - **New agents get a set of basic tools.** The AI suggested blocking everything by default. I wanted basic tools such as search to work straight away, so the admin can now mark a tool as a default.
+- **Block "ignore previous instructions" in tool output.** The AI wanted to return it with a warning. I disagreed, because it is a harmful prompt on purpose. It is now blocked by default.
+- **A simple filter now, a strong one in production.** I asked about dedicated detection libraries. We chose our own patterns for this session and noted what they miss.
 
 The AI proposed these, and I agreed after discussing each one: admin-only tool registration, a required idempotency key, no re-run after a crash, a sliding window for the rate limit, a 409 for the same key with different input, and an immediate 503 when a tool is full.

@@ -24,5 +24,12 @@ def mask(value):
     if isinstance(value, list):
         return [mask(v) for v in value]
     if isinstance(value, dict):
-        return {mask_text(k): mask(v) for k, v in value.items()}
+        masked = {}
+        for key, item in value.items():
+            name = unique = mask_text(key)
+            n = 2
+            while unique in masked:  # two emails used as field names must not overwrite each other
+                unique, n = f"{name}#{n}", n + 1
+            masked[unique] = mask(item)
+        return masked
     return value

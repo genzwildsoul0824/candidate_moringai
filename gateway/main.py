@@ -9,6 +9,7 @@ from gateway import audit, calls, policy, recovery, registry
 from gateway.config import load_settings
 from gateway.db import connect
 from gateway.errors import install_error_handlers
+from gateway.limits import BodyLimitMiddleware
 from gateway.logs import RequestIdMiddleware, log, setup_logging
 
 settings = load_settings()
@@ -40,7 +41,9 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(title="Agent Tool Gateway", lifespan=lifespan)
-app.add_middleware(RequestIdMiddleware)
+app.add_middleware(BodyLimitMiddleware, max_bytes=settings.max_body_bytes,
+                   max_depth=settings.max_json_depth)
+app.add_middleware(RequestIdMiddleware)  # added last, so it runs first
 install_error_handlers(app)
 app.include_router(registry.router)
 app.include_router(policy.router)

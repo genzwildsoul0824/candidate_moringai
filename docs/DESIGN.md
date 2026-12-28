@@ -55,16 +55,20 @@ Stack: Python 3.12, FastAPI, asyncpg with plain SQL, Postgres. No ORM and no Red
 
 ## 6. Safety filters
 
-- Each filter is one function in a registry. Each tool's `filters` JSON selects and configures them, so changes need no code.
-- If a filter raises an error, the call is denied. Every block or change is audited with the filter name and reason.
+- Each filter is one function plus one line in a list. A tool's `filters` JSON changes its mode (block, flag, off), so changes need no code.
+- Suspicious input is blocked by default, before the tool runs. A document search tool can be set to `flag`, because such text may be a normal search there.
+- Hostile output, including "ignore previous instructions", is also blocked by default: a warning might not stop an agent from obeying text it can still read. The tool has already run by then, so the error says so.
+- If a filter raises an error, the call is denied. Every block, flag or change is audited with the filter name and reason.
+- We use our own patterns, not a detection library: fast, testable and explainable. They miss reworded attacks. In production I would add a dedicated detection model, and still rely on permissions and human approval, because no detector catches everything.
 
-| Filter | Misses |
-|---|---|
-| Size limit (always on) | Small inputs that are expensive for the tool |
-| URL guard | DNS that changes after our check, redirects followed by the tool |
-| Injection check | Encoded or unusual patterns; may also flag harmless text |
-| Personal-data masking | Names, addresses, unusual phone formats |
-| Untrusted output | Reworded, encoded or translated instructions |
+| Filter | OWASP risk | Misses |
+|---|---|---|
+| Size limit (always on) | Unbounded consumption | Small inputs that are expensive for the tool |
+| URL guard | SSRF | DNS that changes after our check, redirects the tool follows, internal names without a scheme |
+| Injection check | Injection | Unusual encodings and patterns; also blocks some harmless text |
+| Personal-data masking | Sensitive information disclosure | Names, addresses, phone numbers without separators |
+| Output size and shape | Unsafe consumption of APIs | Harmful content of the right shape; any shape passes if the tool has no `output_schema` |
+| Prompt injection | Prompt injection | Reworded, translated or encoded instructions |
 
 ## 7. Order of checks
 

@@ -16,6 +16,7 @@ from gateway import audit
 from gateway.auth import AgentId
 from gateway.errors import ApiError, AsciiJSONResponse, error_response
 from gateway.execution import run_call
+from gateway.filters import Blocked, apply_filters
 from gateway.policy import check_permission, check_rate_limit, lock_rate_limit
 from gateway.registry import TOOL_NAME_PATTERN, check_input, get_tool
 
@@ -55,7 +56,7 @@ async def find_by_key(conn, agent_id: str, key: str) -> asyncpg.Record | None:
 
 
 async def admit(db, agent_id: str, key: str, tool: str, input_hash: str, masked_input: str,
-                limit: int) -> tuple[asyncpg.Record, bool]:
+                actions: list, limit: int) -> tuple[asyncpg.Record, bool]:
     """Returns (call, is_new). Only the request that gets is_new=True may run the tool.
 
     A 429 rolls everything back, so the agent can use the same key again later.
@@ -71,10 +72,11 @@ async def admit(db, agent_id: str, key: str, tool: str, input_hash: str, masked_
             return existing, False
         await check_rate_limit(conn, agent_id, tool, limit)
         call = await conn.fetchrow(
-            """INSERT INTO calls (id, agent_id, idempotency_key, input_hash, input, tool, admitted_at)
-               VALUES ($1, $2, $3, $4, $5, $6, clock_timestamp())
+            """INSERT INTO calls (id, agent_id, idempotency_key, input_hash, input, tool,
+                                  filter_actions, admitted_at)
+               VALUES ($1, $2, $3, $4, $5, $6, $7, clock_timestamp())
                ON CONFLICT (agent_id, idempotency_key) DO NOTHING RETURNING *""",
-            uuid.uuid4(), agent_id, key, input_hash, masked_input, tool)
+            uuid.uuid4(), agent_id, key, input_hash, masked_input, tool, actions)
         if call is None:
             # Same key sent for two tools at once: they use different locks, but the
             # unique constraint still lets only one in.
@@ -100,6 +102,7 @@ def view(call: asyncpg.Record) -> dict:
         "outcome_unknown": call["outcome_unknown"],
         "result": call["result"],
         "error": call["error"],
+        "filter_actions": call["filter_actions"],
     }
 
 
@@ -109,11 +112,15 @@ def to_response(call: asyncpg.Record, replayed: bool):
     if call["state"] == "succeeded":
         return AsciiJSONResponse(body, headers=headers)
     if call["state"] == "failed":
+        code = "tool_failed"
         message = ("The tool may or may not have done the work: check before trying again"
                    if call["outcome_unknown"] else "The tool call failed")
         details = body.pop("error")
+        if details["reason"] == "output_blocked":
+            code = "output_blocked"
+            message = "The tool ran, but its output was blocked: do not simply send the call again"
         del body["result"]
-        return error_response(502, "tool_failed", message, details, headers, **body)
+        return error_response(502, code, message, details, headers, **body)
     return AsciiJSONResponse(body, status_code=202, headers=headers)
 
 
@@ -123,7 +130,15 @@ async def check_and_admit(state, body: CallRequest, agent_id: str, key: str, inp
     tool = await get_tool(state.db, body.tool)
     await check_permission(state.db, agent_id, tool)
     check_input(tool["input_schema"], body.input)
-    call, is_new = await admit(state.db, agent_id, key, body.tool, input_hash, masked_input,
+    try:
+        _, actions = await apply_filters("input", body.input, tool)
+    except Blocked as blocked:
+        rejection = ApiError(422, "blocked_by_filter", "A safety filter blocked the input",
+                             [{"filter": a["filter"], "reason": a["reason"]}
+                              for a in blocked.actions if a["action"] == "block"])
+        rejection.filter_actions = blocked.actions
+        raise rejection from None
+    call, is_new = await admit(state.db, agent_id, key, body.tool, input_hash, masked_input, actions,
                                state.settings.rate_limit_per_minute)
     if call["input_hash"] != input_hash:
         raise ApiError(409, "idempotency_key_reused",
@@ -146,7 +161,7 @@ async def create_call(body: CallRequest, request: Request, agent_id: AgentId,
             await audit.append(
                 conn, state.settings.audit_hmac_key, agent_id=agent_id, tool=body.tool,
                 input=masked_input, outcome="rejected", detail=rejection.code,
-                started_at=started_at)
+                filters=rejection.filter_actions, started_at=started_at)
         raise
 
     if not is_new:
@@ -154,7 +169,7 @@ async def create_call(body: CallRequest, request: Request, agent_id: AgentId,
         return to_response(call, replayed=True)
 
     # A separate task, shielded: if this request is cancelled, the call still finishes.
-    task = asyncio.create_task(run_call(state, str(call["id"]), tool, body.input))
+    task = asyncio.create_task(run_call(state, call, tool, body.input))
     state.running.add(task)
     task.add_done_callback(state.running.discard)
     return to_response(await asyncio.shield(task), replayed=False)

@@ -13,6 +13,7 @@ from referencing import Registry
 
 from gateway.auth import AgentId, require_admin
 from gateway.errors import ApiError
+from gateway.filters import check_settings
 
 router = APIRouter()
 TOOL_NAME_PATTERN = r"^[a-z0-9][a-z0-9_-]{0,63}$"
@@ -38,6 +39,8 @@ class ToolSpec(BaseModel):
     url: str
     input_schema: dict
     retry_safe: StrictBool  # required on purpose: the tool's owner has to decide
+    output_schema: dict | None = None
+    filters: dict[str, str] = {}
     default_allowed: StrictBool = False  # opt-in: new agents get nothing by accident
     max_concurrency: int = Field(default=5, ge=1, le=1000)
     timeout_ms: int | None = Field(default=None, ge=1, le=600_000)
@@ -52,9 +55,16 @@ class ToolSpec(BaseModel):
             raise ValueError("must not contain a username or password")
         return url
 
-    @field_validator("input_schema")
+    @field_validator("filters")
     @classmethod
-    def _check_schema(cls, schema: dict) -> dict:
+    def _check_filters(cls, settings: dict) -> dict:
+        return check_settings(settings)
+
+    @field_validator("input_schema", "output_schema")
+    @classmethod
+    def _check_schema(cls, schema: dict | None) -> dict | None:
+        if schema is None:
+            return None
         try:
             Draft202012Validator.check_schema(schema)
         except SchemaError as e:
@@ -94,21 +104,22 @@ async def get_tool(db, name: str) -> asyncpg.Record:
 
 _INSERT = """
     INSERT INTO tools (name, url, input_schema, retry_safe, default_allowed,
-                       max_concurrency, timeout_ms)
-    VALUES ($1, $2, $3, $4, $5, $6, $7)
+                       max_concurrency, timeout_ms, output_schema, filters)
+    VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
 """
 _UPSERT = _INSERT + """
     ON CONFLICT (name) DO UPDATE SET
         url = excluded.url, input_schema = excluded.input_schema,
         retry_safe = excluded.retry_safe, default_allowed = excluded.default_allowed,
-        max_concurrency = excluded.max_concurrency, timeout_ms = excluded.timeout_ms, updated_at = now()
+        max_concurrency = excluded.max_concurrency, timeout_ms = excluded.timeout_ms,
+        output_schema = excluded.output_schema, filters = excluded.filters, updated_at = now()
     RETURNING *, (xmax = 0) AS created
 """
 
 
 def _values(name: str, spec: ToolSpec) -> tuple:
     return (name, spec.url, spec.input_schema, spec.retry_safe,
-            spec.default_allowed, spec.max_concurrency, spec.timeout_ms)
+            spec.default_allowed, spec.max_concurrency, spec.timeout_ms, spec.output_schema, spec.filters)
 
 
 async def load_seed(db, path: str) -> None:
@@ -126,16 +137,16 @@ async def load_seed(db, path: str) -> None:
 
 
 def _public(tool) -> dict:
-    """What agents see. The tool's internal URL is left out."""
+    """What agents see. The internal URL and the filter settings are left out."""
     return {k: tool[k] for k in
-            ("name", "input_schema", "retry_safe", "max_concurrency", "timeout_ms")}
+            ("name", "input_schema", "output_schema", "retry_safe", "max_concurrency", "timeout_ms")}
 
 
 @router.put("/admin/tools/{name}", dependencies=[Depends(require_admin)])
 async def put_tool(name: ToolName, spec: ToolSpec, request: Request):
     tool = await request.app.state.db.fetchrow(_UPSERT, *_values(name, spec))
     return JSONResponse({**_public(tool), "url": tool["url"],
-                         "default_allowed": tool["default_allowed"]},
+                         "default_allowed": tool["default_allowed"], "filters": tool["filters"]},
                         status_code=201 if tool["created"] else 200)
 
 

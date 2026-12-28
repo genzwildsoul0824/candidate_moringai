@@ -78,7 +78,7 @@ def test_personal_data_is_masked_in_the_database(sql, register, call):
 
 @pytest.mark.parametrize("change", [
     "agent_id = 'someone-else'", "tool = 'other'", "input = '{}'", "outcome = 'failed'",
-    "detail = 'x'", "output = 'null'", "attempts = 9", "request_id = 'x'", "call_id = NULL",
+    "detail = 'x'", "output = 'null'", "filters = '[{}]'", "attempts = 9", "request_id = 'x'", "call_id = NULL",
     "started_at = started_at + interval '1 microsecond'",
     "finished_at = finished_at - interval '1 day'", "hash = repeat('a', 64)",
 ])
