@@ -24,6 +24,8 @@ Base URL: `http://localhost:8000`. Start everything with `docker compose up --bu
 | `POST /calls` | Agent | Runs a tool and waits for its result |
 | `PUT /admin/agents/{agent_id}/tools/{name}` | Admin | Allows or blocks one agent for one tool |
 | `GET /calls/{call_id}` | Agent | Looks up one of the agent's own calls |
+| `PUT /admin/tools/{name}/credential` | Admin | Sets or replaces the tool's API key |
+| `DELETE /admin/tools/{name}/credential` | Admin | New calls are sent without a key |
 | `PUT /admin/approvers/{name}` | Admin | Creates an approver, or replaces their token (201) |
 | `DELETE /admin/approvers/{name}` | Admin | Removes an approver |
 | `GET /approvals` | Approver | Lists the calls that wait for approval |
@@ -53,6 +55,22 @@ curl -X PUT http://localhost:8000/admin/tools/lookup \
 | `timeout_ms` | No, default `TOOL_TIMEOUT_MS` | Time limit for one attempt |
 
 These tools are registered at startup: `echo`, `slow`, `flaky`, `people`, `hostile`, `delete-record`. See `seed/tools.json`.
+
+### Give a tool its API key
+
+```sh
+curl -X PUT http://localhost:8000/admin/tools/echo/credential \
+  -H 'X-Admin-Token: dev-admin-token' -H 'Content-Type: application/json' \
+  -d '{"secret": "sk-example-123456"}'
+```
+
+- The answer names the tool, header and version, never the key: `{"tool": "echo", "header": "Authorization", "version": 1}`.
+- The tool gets it as `Authorization: Bearer <secret>`. With `"header": "X-API-Key"`, it gets the plain secret in that header.
+- `secret` is 8-4096 visible ASCII characters.
+- **Replace it** by sending the same request with a new secret. Calls already running finish with the old key, including their retries.
+- If a tool sends its key back, the agent and the audit log see `[credential]`, with a `credential_guard` entry in `filter_actions`.
+- If the key cannot be decrypted, the call fails with reason `credential_unavailable`, and the tool is not called.
+- To test it: `POST http://localhost:9000/_config/echo` with `{"leak": true}` makes `echo` send its request headers back. `GET /_stats/echo` shows the headers the tool received.
 
 ### Allow or block an agent
 
@@ -107,7 +125,7 @@ curl -X POST http://localhost:8000/calls \
  "attempts": 1, "outcome_unknown": true, "filter_actions": []}
 ```
 
-- `reason` is `timeout`, `connection_failed`, `connection_dropped`, `tool_error`, `tool_rejected`, `bad_response`, `output_blocked`, `tool_busy`, `circuit_open`, `gateway_crashed` or `internal_error`.
+- `reason` is `timeout`, `connection_failed`, `connection_dropped`, `tool_error`, `tool_rejected`, `bad_response`, `output_blocked`, `tool_busy`, `circuit_open`, `credential_unavailable`, `gateway_crashed` or `internal_error`.
 - `outcome_unknown: true` means the tool may have done the work. Check the tool's own system, then use a **new** key to try again.
 
 ### Look up a call
@@ -235,6 +253,7 @@ POST <the tool's url>
 Content-Type: application/json
 Idempotency-Key: <call_id>
 X-Request-ID: <request ID>
+Authorization: Bearer <the tool's API key, if it has one>
 
 <the call's input, unchanged>
 ```
@@ -266,3 +285,4 @@ Stub tools run at `http://localhost:9000`.
 - Step 9: the concurrency cap and circuit breaker are live.
 - Human approval is live. Registering a tool now needs `risk_level`, and `delete-record` waits for approval.
 - Each approver now has their own token. Approvals moved from `/admin/calls/...` to `/approvals/...`, and `X-Approver-ID` is gone.
+- Tool credentials are live.

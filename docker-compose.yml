@@ -27,6 +27,7 @@ services:
       DATABASE_URL: postgresql://gateway:gateway@db:5432/gateway
       ADMIN_TOKEN: ${ADMIN_TOKEN:-dev-admin-token}
       AUDIT_HMAC_KEY: ${AUDIT_HMAC_KEY:-dev-audit-key}
+      CREDENTIAL_KEY: ${CREDENTIAL_KEY:-ZGV2LW9ubHktY3JlZGVudGlhbC1rZXktMzItYnl0ZXM=}
       SEED_FILE: /app/seed/tools.json
       TOOL_TIMEOUT_MS: ${TOOL_TIMEOUT_MS:-5000}
       MAX_ATTEMPTS: ${MAX_ATTEMPTS:-3}

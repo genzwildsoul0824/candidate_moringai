@@ -22,6 +22,7 @@ class Settings:
     database_url: str
     admin_token: str
     audit_hmac_key: str
+    credential_key: str
     seed_file: str | None
     db_pool_size: int
     tool_timeout_ms: int
@@ -44,6 +45,7 @@ def load_settings() -> Settings:
         database_url=_required("DATABASE_URL"),
         admin_token=_required("ADMIN_TOKEN"),
         audit_hmac_key=_required("AUDIT_HMAC_KEY"),
+        credential_key=_required("CREDENTIAL_KEY"),
         seed_file=os.environ.get("SEED_FILE") or None,
         db_pool_size=_positive_int("DB_POOL_SIZE", 20),
         tool_timeout_ms=_positive_int("TOOL_TIMEOUT_MS", 5000),

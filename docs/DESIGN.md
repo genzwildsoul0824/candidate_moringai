@@ -4,7 +4,8 @@ Stack: Python 3.12, FastAPI, asyncpg with plain SQL, Postgres. No ORM and no Red
 
 ## 1. Data model
 
-- `tools`: name (PK), url, input_schema, output_schema, filters (JSON config), max_concurrency, timeout_ms, retry_safe (required), risk_level (required), default_allowed, breaker_failures, breaker_open_until, probe_call_id
+- `tools`: name (PK), url, input_schema, output_schema, filters (JSON config), max_concurrency, timeout_ms, retry_safe (required), risk_level (required), default_allowed, breaker_failures, breaker_open_until, probe_call_id, credential_id
+- `tool_credentials`: id (PK, the version), tool, header, secret_encrypted
 - `permissions`: (agent_id, tool) PK, allowed. A rule overrides the tool's `default_allowed`; with neither, the answer is 403. Set through an admin endpoint.
 - `calls`: id (PK), agent_id, tool, idempotency_key, input_hash, masked input, state, attempts, result, error, filter actions, outcome_unknown, holds_slot, pending_input, approval_expires_at, admitted_at, finished_at. **UNIQUE (agent_id, idempotency_key)**
 - `audit_log`: seq (PK), call_id, agent_id, tool, masked input, outcome, detail, approver, masked output, attempts, filter actions, timestamps, prev_hash (UNIQUE), hash
@@ -97,17 +98,23 @@ Steps 5-7 are one transaction, so a rejection leaves no half-admitted call.
 - A waiting call survives a crash. Calls that expire while the gateway is down are rejected after it starts.
 - Known limits: approver tokens do not expire on their own, and the admin can create approvers, so the admin must be trusted.
 
+**Built: 11, tool credentials**
+
+- Encrypted with a known library (Fernet from `cryptography`); the key is in the environment. A hash would not work here, because the tool needs the real API key.
+- Replacing a key adds a version and switches the tool to it in one transaction. A call reads its key once, when it starts, so its retries use the same one. An approved call starts at its approval.
+- The key is removed from the tool's answer before anything is stored or returned.
+- If it cannot be decrypted, the call fails and the tool is not called.
+- Known limits: a tool can return the key in a changed form, such as reversed. Old versions stay in the database, encrypted.
+
 Not built. This is how the others would fit:
 
 - Background calls: the same `calls` table plus a worker. A `webhook_deliveries` table holds a fixed delivery ID, attempts and next_attempt_at.
-- Credentials: a `tool_credentials` table with versioned, encrypted values and the key in the environment. A call keeps the version it started with.
 - Audit at scale: page by seq; verify from a signed checkpoint, with a periodic full check.
 - Performance: the audit head lock is the likely first bottleneck.
 
 ## 9. Not building
 
 - Cut on purpose: 9 (background calls), 12 (paging and fast verification) and 13 (performance). They depend on the core being right.
-- 11 (credentials) is next if there is time. Not built so far.
 - No real authentication, UI or multiple gateway instances.
 
 ## Changes during the day
@@ -134,9 +141,10 @@ Run all tests with `docker compose run --rm --build tests`. The check numbers ar
 | 7 | Concurrency controls | 10 | `tests/test_concurrency.py` | 10, 11 |
 | 8 | Safety filters | 12 | `tests/test_filters.py` | 12, 13, 14, 15 |
 | 10 | Human approval | 5 | `tests/test_approvals.py` | 18 |
-| | **Total** | **77** | | |
+| 11 | Tool credentials | 5 | `tests/test_credentials.py` | 19 |
+| | **Total** | **82** | | |
 
 - Part of feature 12 also works: deleting the newest records is caught (check 20, in `tests/test_audit.py`).
 - Check 3 runs with the circuit breaker set very high, because a tool that fails 30% of the time can open it by chance.
 - To be sure the tests can fail, I removed the rate limit lock, the audit lock, the concurrency lock and the `retry_safe` rule, one at a time. Each time, the matching tests failed.
-- Not tested: checks 16, 17, 19, 21 and 22, which belong to features that are not built.
+- Not tested: checks 16, 17, 21 and 22, which belong to features that are not built.

@@ -13,6 +13,7 @@ CREATE TABLE IF NOT EXISTS tools (
     breaker_failures   integer NOT NULL DEFAULT 0,
     breaker_open_until timestamptz,
     probe_call_id      uuid,
+    credential_id   bigint,  -- the current version in tool_credentials; NULL: no key
     created_at      timestamptz NOT NULL DEFAULT now(),
     updated_at      timestamptz NOT NULL DEFAULT now()
 );
@@ -88,4 +89,13 @@ CREATE TABLE IF NOT EXISTS approvers (
     name       text PRIMARY KEY,
     token_hash text NOT NULL UNIQUE,
     created_at timestamptz NOT NULL DEFAULT now()
+);
+
+-- One row per version of a tool's API key, encrypted with CREDENTIAL_KEY.
+CREATE TABLE IF NOT EXISTS tool_credentials (
+    id               bigserial PRIMARY KEY,
+    tool             text NOT NULL REFERENCES tools (name),
+    header           text NOT NULL,
+    secret_encrypted bytea NOT NULL,
+    created_at       timestamptz NOT NULL DEFAULT now()
 );

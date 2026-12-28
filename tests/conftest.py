@@ -92,7 +92,8 @@ def gateway(tmp_path, stubs):
     asyncio.run(_recreate_database())
     service = Service("gateway.main:app", GATEWAY_URL, "/health",
                       tmp_path / "gateway.log", {"DATABASE_URL": TEST_URL, "ADMIN_TOKEN": ADMIN_TOKEN,
-                       "AUDIT_HMAC_KEY": "test-audit-key"})
+                       "AUDIT_HMAC_KEY": "test-audit-key",
+                       "CREDENTIAL_KEY": "ZGV2LW9ubHktY3JlZGVudGlhbC1rZXktMzItYnl0ZXM="})
     service.start()
     yield service
     service.kill()

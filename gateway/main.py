@@ -3,10 +3,11 @@ from contextlib import asynccontextmanager
 
 import asyncpg
 import httpx
+from cryptography.fernet import Fernet
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 
-from gateway import approvals, audit, calls, policy, recovery, registry
+from gateway import approvals, audit, calls, credentials, policy, recovery, registry
 from gateway.config import load_settings
 from gateway.db import connect
 from gateway.errors import install_error_handlers
@@ -20,6 +21,7 @@ setup_logging(settings.log_level)
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     app.state.settings = settings
+    app.state.cipher = Fernet(settings.credential_key)
     instance_lock = await recovery.become_only_instance(
         settings.database_url, settings.instance_wait_ms)
     app.state.db = await connect(settings.database_url, settings.db_pool_size)
@@ -53,6 +55,7 @@ app.include_router(policy.router)
 app.include_router(calls.router)
 app.include_router(audit.router)
 app.include_router(approvals.router)
+app.include_router(credentials.router)
 
 
 @app.get("/health")

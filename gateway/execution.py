@@ -16,6 +16,7 @@ import httpx
 
 from gateway import audit
 from gateway.concurrency import acquire_slot, record_result
+from gateway.credentials import Credential, CredentialUnavailable, load_credential
 from gateway.errors import ApiError
 from gateway.filters import Blocked, apply_filters
 from gateway.limits import too_deep
@@ -46,12 +47,13 @@ def dump_json(value) -> str:
 
 
 async def attempt_call(client: httpx.AsyncClient, url: str, call_id: str, data: dict,
-                       timeout_ms: int, settings) -> Attempt:
+                       timeout_ms: int, settings, credential: Credential | None) -> Attempt:
     content = bytearray()
     try:
         # Covers the whole exchange, so a tool that sends its answer slowly is cut off too.
         async with asyncio.timeout(timeout_ms / 1000):
             async with client.stream("POST", url, content=dump_json(data), headers={
+                **(credential.as_headers() if credential else {}),
                 "Content-Type": "application/json",
                 "Accept-Encoding": "identity",
                 "Idempotency-Key": call_id,
@@ -150,6 +152,13 @@ async def _run_attempts(state, call_id: str, tool: asyncpg.Record, data: dict,
     outcome_unknown = False
     sent = 0  # attempts that really went to the tool
     error = None
+    try:
+        # Read once, so a key replaced meanwhile does not change this call's retries.
+        credential = await load_credential(state, tool)
+    except CredentialUnavailable:
+        log.error("credential cannot be decrypted", extra={"fields": {"tool": tool["name"]}})
+        return await finish(state, call_id, "failed", error={
+            "reason": "credential_unavailable", "tool_status": None})
 
     for number in range(1, settings.max_attempts + 1):
         if number > 1:
@@ -168,7 +177,7 @@ async def _run_attempts(state, call_id: str, tool: asyncpg.Record, data: dict,
                          call_id, sent)
         started = time.perf_counter()
         attempt = await attempt_call(state.http, tool["url"], call_id, data, timeout_ms,
-                                     settings)
+                                     settings, credential)
         log.info("tool attempt", extra={"fields": {
             "call_id": call_id, "tool": tool["name"], "attempt": sent,
             "outcome": "ok" if attempt.ok else attempt.reason,
@@ -176,6 +185,12 @@ async def _run_attempts(state, call_id: str, tool: asyncpg.Record, data: dict,
             "tool_ms": round((time.perf_counter() - started) * 1000, 1),
         }})
         if attempt.ok:
+            if credential:  # before anything reads, stores or returns the answer
+                cleaned = credential.remove_from(attempt.result)
+                if cleaned != attempt.result:
+                    attempt.result = cleaned
+                    actions = [*actions, {"filter": "credential_guard", "action": "mask",
+                                          "reason": "the tool returned its own credential"}]
             try:
                 result, more = await apply_filters("output", attempt.result, tool)
             except Blocked as blocked:

@@ -16,7 +16,7 @@ from fastapi.responses import JSONResponse, Response
 app = FastAPI(title="Stub tools")
 
 DEFAULTS = {
-    "echo": {},
+    "echo": {"leak": False},  # leak: send the request headers back
     "slow": {"min_seconds": 1, "max_seconds": 10},
     "flaky": {"failure_rate": 0.3, "failure_kind": "random"},  # error | drop | reject | random
     "people": {},
@@ -31,7 +31,8 @@ stats: dict[str, dict] = {}
 def reset():
     for name, defaults in DEFAULTS.items():
         config[name] = dict(defaults)
-        stats[name] = {"calls": 0, "in_flight": 0, "peak_in_flight": 0, "call_ids": [], "times": []}
+        stats[name] = {"calls": 0, "in_flight": 0, "peak_in_flight": 0, "call_ids": [], "times": [],
+                       "headers": []}
     return {"status": "reset"}
 
 
@@ -55,6 +56,7 @@ def track(name: str, request: Request):
     s["calls"] += 1
     s["call_ids"].append(request.headers.get("idempotency-key"))
     s["times"].append(time.time())
+    s["headers"].append(dict(request.headers))
     s["in_flight"] += 1
     s["peak_in_flight"] = max(s["peak_in_flight"], s["in_flight"])
     try:
@@ -75,6 +77,9 @@ class DroppedConnection(Response):
 async def echo(body: dict, request: Request):
     """Always succeeds, instantly."""
     with track("echo", request):
+        if config["echo"]["leak"]:
+            sent = dict(request.headers)
+            return {"headers": sent, "error": f"Login failed for {sent.get('authorization')}"}
         return {"echo": body}
 
 

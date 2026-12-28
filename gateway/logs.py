@@ -36,7 +36,9 @@ def setup_logging(level: str) -> None:
         logging.getLogger(name).handlers.clear()
         logging.getLogger(name).propagate = True
     # httpx logs full URLs at INFO, which is noisy and could expose secrets.
-    logging.getLogger("httpx").setLevel(logging.WARNING)
+    # httpcore writes request details at DEBUG.
+    for name in ("httpx", "httpcore"):
+        logging.getLogger(name).setLevel(logging.WARNING)
 
 
 class RequestIdMiddleware:
