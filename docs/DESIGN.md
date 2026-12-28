@@ -19,7 +19,8 @@ Stack: Python 3.12, FastAPI, asyncpg with plain SQL, Postgres. No ORM and no Red
 
 ## 3. No double runs
 
-- States: `pending -> running -> succeeded | failed`
+- States: `pending -> running -> succeeded | failed`. A call returns to `pending` while it waits to retry, so `running` always means an attempt may have reached the tool.
+- Every call must carry an idempotency key, chosen by the agent. An optional key would leave a payment unprotected when an agent forgets it.
 - The unique constraint decides who owns a key. The winner runs the tool; a duplicate waits for the final state and returns the same stored result.
 - Same key with different input: 409, because returning the old result would hide an agent bug. We compare a hash of the tool name and the input with its JSON keys sorted. A key belongs to one agent.
 - A call rejected before admission (429, 503) does not use up its key, so the agent can try again with it.

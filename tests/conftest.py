@@ -7,6 +7,7 @@ import os
 import subprocess
 import sys
 import time
+import uuid
 
 import asyncpg
 import httpx
@@ -130,8 +131,9 @@ def sql(gateway):
 
 @pytest.fixture
 def call(api):
-    """Makes a call as an agent: call("echo", {"a": 1})."""
-    def _call(tool, input=None, agent="agent-1", **headers):
+    """Makes a call as an agent: call("echo", {"a": 1}). Uses a new key unless given one."""
+    def _call(tool, input=None, agent="agent-1", key=None):
         return api.post("/calls", json={"tool": tool, "input": input or {}},
-                        headers={"X-Agent-ID": agent, **headers})
+                        headers={"X-Agent-ID": agent,
+                                 "Idempotency-Key": key or uuid.uuid4().hex})
     return _call

@@ -46,10 +46,30 @@ Tests are always run with `docker compose run --rm --build tests`, and we check 
 
 ---
 
+## Entry 3: every failed call returned a 500
+
+**What I asked for**
+
+Retries, with a clear error once every attempt has failed.
+
+**What it got wrong**
+
+The error response crashed. The call's own `status` field clashed with a function argument also named `status`, so agents got a 500 instead of the 502 with details.
+
+**How it was caught**
+
+The new tests: 11 of them failed, all on failed calls. Successful calls worked, so a quick manual try would have missed it.
+
+**What changed**
+
+The function's own arguments are now positional-only, so the names can no longer clash.
+
+---
+
 ## Decisions I made myself
 
 - **Critical actions need different handling from safe ones.** I raised this with the payment example, and it led to `retry_safe`.
 - **Check a tool's status before retrying.** This was my idea. We postponed it as an optional `status_url` so the core features come first.
 - **New agents get a set of basic tools.** The AI suggested blocking everything by default. I wanted basic tools such as search to work straight away, so the admin can now mark a tool as a default.
 
-The AI proposed these, and I agreed after discussing each one: admin-only tool registration, no re-run after a crash, a sliding window for the rate limit, a 409 for the same key with different input, and an immediate 503 when a tool is full.
+The AI proposed these, and I agreed after discussing each one: admin-only tool registration, a required idempotency key, no re-run after a crash, a sliding window for the rate limit, a 409 for the same key with different input, and an immediate 503 when a tool is full.

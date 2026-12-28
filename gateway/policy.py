@@ -41,15 +41,18 @@ async def check_permission(db, agent_id: str, tool: asyncpg.Record) -> None:
         raise ApiError(403, "tool_not_allowed", "This agent may not use this tool")
 
 
-async def check_rate_limit(conn: asyncpg.Connection, agent_id: str, tool: str, limit: int) -> None:
-    """Sliding window. Must run in the transaction that then inserts the call.
+async def lock_rate_limit(conn: asyncpg.Connection, agent_id: str, tool: str) -> None:
+    """Makes calls by one agent to one tool take turns until this transaction ends.
 
-    The lock lasts until that transaction ends, so "count, then insert" is one step for
-    each agent and tool. The lock and the count must stay two separate statements: the
-    count then sees every call that was committed while we waited for the lock.
+    So "count, then insert" is one step. The lock and the count must stay two separate
+    statements: the count then sees every call committed while we waited for the lock.
     """
     await conn.execute(
         "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", f"rate/{agent_id}/{tool}")
+
+
+async def check_rate_limit(conn: asyncpg.Connection, agent_id: str, tool: str, limit: int) -> None:
+    """Sliding window. Needs lock_rate_limit first, in the transaction that inserts the call."""
     recent = await conn.fetchrow(
         """SELECT count(*) AS calls,
                   extract(epoch FROM clock_timestamp() - min(admitted_at)) AS oldest_age

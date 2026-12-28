@@ -21,9 +21,12 @@ async def lifespan(app: FastAPI):
     app.state.db = await connect(settings.database_url, settings.db_pool_size)
     if settings.seed_file:
         await registry.load_seed(app.state.db, settings.seed_file)
+    app.state.running = set()  # keeps a reference, or Python may drop a running task
     # Our own timeout covers each attempt. trust_env=False ignores proxy variables.
+    # Idle connections are dropped quickly, before the tool closes them under us.
     async with httpx.AsyncClient(
-        timeout=None, trust_env=False, limits=httpx.Limits(max_connections=None)
+        timeout=None, trust_env=False,
+        limits=httpx.Limits(max_connections=None, keepalive_expiry=2),
     ) as client:
         app.state.http = client
         log.info("gateway started")

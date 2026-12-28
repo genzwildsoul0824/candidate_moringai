@@ -18,7 +18,7 @@ app = FastAPI(title="Stub tools")
 DEFAULTS = {
     "echo": {},
     "slow": {"min_seconds": 1, "max_seconds": 10},
-    "flaky": {"failure_rate": 0.3, "failure_kind": "random"},  # error | drop | random
+    "flaky": {"failure_rate": 0.3, "failure_kind": "random"},  # error | drop | reject | random
     "people": {},
     "hostile": {"mode": "random"},  # ok | injection | oversized | wrong_shape | random
     "delete-record": {},
@@ -104,7 +104,7 @@ async def flaky(body: dict, request: Request):
             kind = random.choice(["error", "drop"])
         if kind == "drop":
             return DroppedConnection()
-        return JSONResponse({"error": "stub failure"}, status_code=500)
+        return JSONResponse({"error": "stub failure"}, status_code=422 if kind == "reject" else 500)
 
 
 @app.post("/people")

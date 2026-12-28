@@ -12,7 +12,7 @@ Base URL: `http://localhost:8000`. Start everything with `docker compose up --bu
 |---|---|---|
 | `X-Agent-ID` | Agents, required | Who is calling. 1-128 characters: letters, digits, `. _ : -` |
 | `X-Admin-Token` | `/admin/...`, required | The `ADMIN_TOKEN` setting. Local default: `dev-admin-token` |
-| `Idempotency-Key` | `POST /calls` (_planned_) | Same key, same call. Belongs to one agent |
+| `Idempotency-Key` | `POST /calls`, required | Same key, same call. 1-200 visible ASCII characters, chosen by the agent. Belongs to one agent |
 | `X-Request-ID` | Anyone, optional | Returned on every response and written on every log line. Created if missing |
 
 ### Endpoints
@@ -24,7 +24,7 @@ Base URL: `http://localhost:8000`. Start everything with `docker compose up --bu
 | `PUT /admin/tools/{name}` | Admin | Registers a tool (201) or replaces its settings (200) |
 | `POST /calls` | Agent | Runs a tool and waits for its result |
 | `PUT /admin/agents/{agent_id}/tools/{name}` | Admin | Allows or blocks one agent for one tool |
-| `GET /calls/{call_id}` | Agent | _Planned:_ looks up one of the agent's own calls |
+| `GET /calls/{call_id}` | Agent | Looks up one of the agent's own calls |
 | `GET /audit/verify` | Anyone | _Planned:_ checks the audit chain |
 
 ### Register a tool
@@ -40,7 +40,7 @@ curl -X PUT http://localhost:8000/admin/tools/lookup \
 |---|---|---|
 | `url` | Yes | Where the gateway sends the call |
 | `input_schema` | Yes | JSON Schema, draft 2020-12. `$ref` may only point inside the schema |
-| `retry_safe` | Yes | Whether running the tool twice is harmless. If false, a timeout, dropped connection or 5xx will not be retried |
+| `retry_safe` | Yes | Whether running the tool twice is harmless. If false, a timeout, dropped connection or 5xx is not retried |
 | `default_allowed` | No, default false | Every agent may use the tool, unless the admin blocks that agent |
 | `max_concurrency` | No, default 5 | Most calls in flight at once (_enforcement planned_) |
 | `timeout_ms` | No, default `TOOL_TIMEOUT_MS` | Time limit for one attempt |
@@ -77,8 +77,38 @@ curl -X POST http://localhost:8000/calls \
 ```
 
 ```json
-{"call_id": "4c2f...", "status": "succeeded", "result": {"echo": {"message": "hello"}}}
+{"call_id": "4c2f...", "tool": "echo", "status": "succeeded", "attempts": 1,
+ "outcome_unknown": false, "result": {"echo": {"message": "hello"}}, "error": null}
 ```
+
+- `status` is `pending`, `running`, `succeeded` or `failed`.
+- **Same key again:** the same status code and body, plus the header `Idempotent-Replayed: true`. The tool does not run again. In errors, only `request_id` differs. If the first call is still running, the request waits for it, up to `DUPLICATE_WAIT_MS` (default 60 s), then answers 202 with the current state.
+- **Same key, different tool or input:** 409.
+- A call rejected before it starts (4xx) does not use up its key.
+
+### Retries
+
+- Up to `MAX_ATTEMPTS` (default 3), waiting `RETRY_BASE_MS` (default 200), then twice as long each time, plus up to 50% jitter.
+- Could not connect: always retried. Timeout, dropped connection or 5xx: retried only if the tool is `retry_safe`. Tool 4xx: never retried.
+- When every attempt has failed, the answer is a 502:
+
+```json
+{"error": {"code": "tool_failed", "message": "The tool may or may not have done the work: check before trying again",
+           "details": {"reason": "timeout", "tool_status": null}},
+ "request_id": "9f1c...", "call_id": "4c2f...", "tool": "slow", "status": "failed",
+ "attempts": 1, "outcome_unknown": true}
+```
+
+- `reason` is `timeout`, `connection_failed`, `connection_dropped`, `tool_error`, `tool_rejected`, `bad_response` or `internal_error`.
+- `outcome_unknown: true` means the tool may have done the work. Check the tool's own system, then use a **new** key to try again.
+
+### Look up a call
+
+```sh
+curl http://localhost:8000/calls/<call_id> -H 'X-Agent-ID: agent-1'
+```
+
+Same body as above, always with a 200. Another agent's call gives a 404.
 
 ### Errors
 
@@ -95,13 +125,15 @@ Every error has the same shape. `call_id` is added once a call has started.
 | Malformed request or bad tool registration | 400 | `invalid_request` |
 | Missing or bad `X-Agent-ID` | 401 | `agent_id_required` |
 | Missing or wrong admin token | 401 | `admin_token_required` |
+| Missing or bad `Idempotency-Key` | 400 | `idempotency_key_required` |
 | Unknown tool | 404 | `tool_not_found` |
+| Unknown call | 404 | `call_not_found` |
 | Input does not match the schema | 422 | `invalid_input` |
-| Tool failed | 502 | `tool_failed` |
+| Tool failed, after any retries | 502 | `tool_failed` |
 | Unexpected gateway error | 500 | `internal_error` |
 | Agent may not use the tool | 403 | `tool_not_allowed` |
 | Rate limit reached | 429 | `rate_limited`, with `Retry-After` |
-| Same key, different input | 409 | `idempotency_key_reused` (_planned_) |
+| Same key, different input | 409 | `idempotency_key_reused` |
 | Tool at capacity | 503 | `tool_busy`, with `Retry-After` (_planned_) |
 | Circuit open | 503 | `circuit_open`, with `Retry-After` (_planned_) |
 | Blocked by an input filter | 422 | `blocked_by_filter` (_planned_) |
@@ -120,7 +152,7 @@ X-Request-ID: <request ID>
 <the call's input, unchanged>
 ```
 
-- `Idempotency-Key` is the gateway's call ID, not the agent's key. It will stay the same for every retry, so a tool can block duplicates.
+- `Idempotency-Key` is the gateway's call ID, not the agent's key. It stays the same for every retry, so a tool can block duplicates.
 - **Success:** any 2xx with a JSON body, which becomes `result`.
 - **Failure:** any other status (redirects are not followed), a body that is not JSON, a dropped connection, or no complete answer within `timeout_ms`.
 
@@ -131,7 +163,7 @@ Stub tools run at `http://localhost:9000`.
 | Request | What it does |
 |---|---|
 | `GET /_stats/{tool}` | Calls received, their call IDs, and current and peak calls in flight |
-| `POST /_config/flaky` | For example `{"failure_rate": 1, "failure_kind": "error"}`. Kinds: `error`, `drop`, `random` |
+| `POST /_config/flaky` | For example `{"failure_rate": 1, "failure_kind": "error"}`. Kinds: `error` (500), `drop`, `reject` (422), `random` |
 | `POST /_config/hostile` | For example `{"mode": "injection"}`. Modes: `ok`, `injection`, `oversized`, `wrong_shape`, `random` |
 | `POST /_reset` | Clears the counters and restores defaults |
 
@@ -141,3 +173,4 @@ Stub tools run at `http://localhost:9000`.
 
 - Step 3: health, tool registration, tool listing and basic calls are live.
 - Step 4: permissions, default tools and the rate limit are live. `GET /tools` now includes `allowed`.
+- Step 5: idempotency, retries and call lookup are live. `Idempotency-Key` is required.

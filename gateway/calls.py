@@ -1,18 +1,25 @@
-"""Running a tool call. For now: one attempt, and the result is not stored (step 5)."""
+"""The path every call takes, and feature 3: idempotency."""
 import asyncio
+import hashlib
+import json
+import re
+import time
 import uuid
+from typing import Annotated
 
-import httpx
-from fastapi import APIRouter, Request
+import asyncpg
+from fastapi import APIRouter, Depends, Header, Request
 from pydantic import BaseModel, ConfigDict
 
 from gateway.auth import AgentId
-from gateway.errors import ApiError
-from gateway.logs import request_id_var
-from gateway.policy import check_permission, check_rate_limit
+from gateway.errors import ApiError, AsciiJSONResponse, error_response
+from gateway.execution import run_call
+from gateway.policy import check_permission, check_rate_limit, lock_rate_limit
 from gateway.registry import check_input, get_tool
 
 router = APIRouter()
+FINAL_STATES = ("succeeded", "failed")
+POLL_SECONDS = 0.05
 
 
 class CallRequest(BaseModel):
@@ -21,46 +28,123 @@ class CallRequest(BaseModel):
     input: dict
 
 
-async def send_to_tool(client: httpx.AsyncClient, url: str, call_id: str, data: dict,
-                       timeout_ms: int):
-    """One attempt. The timeout covers the whole exchange, not each read."""
-    async with asyncio.timeout(timeout_ms / 1000):
-        response = await client.post(url, json=data, headers={
-            "Idempotency-Key": call_id,
-            "X-Request-ID": request_id_var.get() or "",
-        })
-    if not response.is_success:
-        raise ApiError(502, "tool_failed", f"The tool answered with status {response.status_code}",
-                       call_id=call_id)
+async def require_idempotency_key(idempotency_key: Annotated[str, Header()] = "") -> str:
+    if not re.fullmatch(r"[\x21-\x7e]{1,200}", idempotency_key):
+        raise ApiError(400, "idempotency_key_required",
+                       "An Idempotency-Key header of 1-200 visible ASCII characters is required")
+    return idempotency_key
+
+
+IdempotencyKey = Annotated[str, Depends(require_idempotency_key)]
+
+
+def fingerprint(tool: str, data: dict) -> str:
+    """The same tool and input always give the same value, whatever the order of JSON fields."""
     try:
-        return response.json()
+        text = json.dumps([tool, data], sort_keys=True, allow_nan=False)
     except ValueError:
-        raise ApiError(502, "tool_failed", "The tool did not return valid JSON",
-                       call_id=call_id) from None
+        raise ApiError(400, "invalid_request", "NaN and Infinity are not valid JSON") from None
+    return hashlib.sha256(text.encode()).hexdigest()
+
+
+async def find_by_key(conn, agent_id: str, key: str) -> asyncpg.Record | None:
+    return await conn.fetchrow(
+        "SELECT * FROM calls WHERE agent_id = $1 AND idempotency_key = $2", agent_id, key)
+
+
+async def admit(db, agent_id: str, key: str, tool: str, input_hash: str,
+                limit: int) -> tuple[asyncpg.Record, bool]:
+    """Returns (call, is_new). Only the request that gets is_new=True may run the tool.
+
+    A 429 rolls everything back, so the agent can use the same key again later.
+    """
+    # Repeats of a known key skip the lock and the rate limit.
+    if existing := await find_by_key(db, agent_id, key):
+        return existing, False
+
+    async with db.acquire() as conn, conn.transaction():
+        await lock_rate_limit(conn, agent_id, tool)
+        # A twin request may have been admitted while we waited for the lock.
+        if existing := await find_by_key(conn, agent_id, key):
+            return existing, False
+        await check_rate_limit(conn, agent_id, tool, limit)
+        call = await conn.fetchrow(
+            """INSERT INTO calls (id, agent_id, idempotency_key, input_hash, tool, admitted_at)
+               VALUES ($1, $2, $3, $4, $5, clock_timestamp())
+               ON CONFLICT (agent_id, idempotency_key) DO NOTHING RETURNING *""",
+            uuid.uuid4(), agent_id, key, input_hash, tool)
+        if call is None:
+            # Same key sent for two tools at once: they use different locks, but the
+            # unique constraint still lets only one in.
+            return await find_by_key(conn, agent_id, key), False
+        return call, True
+
+
+async def wait_until_final(db, call: asyncpg.Record, timeout_ms: int) -> asyncpg.Record:
+    """Polls the database rather than memory, so it does not matter who runs the call."""
+    deadline = time.monotonic() + timeout_ms / 1000
+    while call["state"] not in FINAL_STATES and time.monotonic() < deadline:
+        await asyncio.sleep(POLL_SECONDS)
+        call = await db.fetchrow("SELECT * FROM calls WHERE id = $1", call["id"])
+    return call
+
+
+def view(call: asyncpg.Record) -> dict:
+    return {
+        "call_id": str(call["id"]),
+        "tool": call["tool"],
+        "status": call["state"],
+        "attempts": call["attempts"],
+        "outcome_unknown": call["outcome_unknown"],
+        "result": call["result"],
+        "error": call["error"],
+    }
+
+
+def to_response(call: asyncpg.Record, replayed: bool):
+    headers = {"Idempotent-Replayed": "true"} if replayed else None
+    body = view(call)
+    if call["state"] == "succeeded":
+        return AsciiJSONResponse(body, headers=headers)
+    if call["state"] == "failed":
+        message = ("The tool may or may not have done the work: check before trying again"
+                   if call["outcome_unknown"] else "The tool call failed")
+        details = body.pop("error")
+        del body["result"]
+        return error_response(502, "tool_failed", message, details, headers, **body)
+    return AsciiJSONResponse(body, status_code=202, headers=headers)
 
 
 @router.post("/calls")
-async def create_call(body: CallRequest, request: Request, agent_id: AgentId):
+async def create_call(body: CallRequest, request: Request, agent_id: AgentId,
+                      key: IdempotencyKey):
     state = request.app.state
     tool = await get_tool(state.db, body.tool)
     await check_permission(state.db, agent_id, tool)
     check_input(tool["input_schema"], body.input)
 
-    call_id = str(uuid.uuid4())
-    # Committed before the tool is contacted, so no lock is held while the tool works.
-    async with state.db.acquire() as conn, conn.transaction():
-        await check_rate_limit(conn, agent_id, tool["name"], state.settings.rate_limit_per_minute)
-        await conn.execute(
-            """INSERT INTO calls (id, agent_id, tool, admitted_at)
-               VALUES ($1, $2, $3, clock_timestamp())""", call_id, agent_id, tool["name"])
+    input_hash = fingerprint(body.tool, body.input)
+    call, is_new = await admit(state.db, agent_id, key, body.tool, input_hash,
+                               state.settings.rate_limit_per_minute)
+    if is_new:
+        # A separate task, shielded: if this request is cancelled, the call still finishes.
+        task = asyncio.create_task(run_call(state, str(call["id"]), tool, body.input))
+        state.running.add(task)
+        task.add_done_callback(state.running.discard)
+        return to_response(await asyncio.shield(task), replayed=False)
 
-    try:
-        result = await send_to_tool(state.http, tool["url"], call_id, body.input,
-                                    tool["timeout_ms"] or state.settings.tool_timeout_ms)
-    except (TimeoutError, httpx.TimeoutException):
-        raise ApiError(502, "tool_failed", "The tool did not answer in time",
-                       call_id=call_id) from None
-    except httpx.HTTPError:
-        raise ApiError(502, "tool_failed", "The connection to the tool failed",
-                       call_id=call_id) from None
-    return {"call_id": call_id, "status": "succeeded", "result": result}
+    if call["input_hash"] != input_hash:
+        raise ApiError(409, "idempotency_key_reused",
+                       "This Idempotency-Key was already used with a different tool or input")
+    call = await wait_until_final(state.db, call, state.settings.duplicate_wait_ms)
+    return to_response(call, replayed=True)
+
+
+@router.get("/calls/{call_id}")
+async def get_call(call_id: uuid.UUID, request: Request, agent_id: AgentId):
+    """Other agents' calls look the same as calls that do not exist."""
+    call = await request.app.state.db.fetchrow(
+        "SELECT * FROM calls WHERE id = $1 AND agent_id = $2", call_id, agent_id)
+    if call is None:
+        raise ApiError(404, "call_not_found", "This agent has no call with this ID")
+    return AsciiJSONResponse(view(call))

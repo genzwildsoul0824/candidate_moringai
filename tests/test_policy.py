@@ -78,7 +78,7 @@ def test_50_calls_at_once_let_exactly_10_through(stubs, register, attempt):
         async with httpx.AsyncClient(base_url=GATEWAY_URL, timeout=30) as client:
             return await asyncio.gather(*(
                 client.post("/calls", json={"tool": "echo", "input": {"n": n}},
-                            headers={"X-Agent-ID": "agent-1"})
+                            headers={"X-Agent-ID": "agent-1", "Idempotency-Key": f"k{n}"})
                 for n in range(50)))
 
     responses = asyncio.run(burst())

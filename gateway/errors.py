@@ -1,12 +1,21 @@
 """One error shape for the whole API:
 {"error": {"code", "message", "details"}, "request_id"}
 """
+import json
+
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException
 
 from gateway.logs import request_id_var
+
+
+class AsciiJSONResponse(JSONResponse):
+    """Escapes non-ASCII text, so odd characters in tool output cannot break a response."""
+
+    def render(self, content) -> bytes:
+        return json.dumps(content, allow_nan=False, separators=(",", ":")).encode()
 
 
 class ApiError(Exception):
@@ -19,9 +28,10 @@ class ApiError(Exception):
         self.extra = extra  # more top-level fields, such as call_id
 
 
-def error_response(status: int, code: str, message: str, details=None, headers=None,
+def error_response(status: int, code: str, message: str, details=None, headers=None, /,
                    **extra) -> JSONResponse:
-    return JSONResponse(
+    # Positional-only (/), so extra may hold its own "status" field.
+    return AsciiJSONResponse(
         {
             "error": {"code": code, "message": message, "details": details},
             "request_id": request_id_var.get(),

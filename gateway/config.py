@@ -27,6 +27,7 @@ class Settings:
     max_attempts: int
     retry_base_ms: int
     rate_limit_per_minute: int
+    duplicate_wait_ms: int
     log_level: str
 
 
@@ -40,5 +41,6 @@ def load_settings() -> Settings:
         max_attempts=_positive_int("MAX_ATTEMPTS", 3),
         retry_base_ms=_positive_int("RETRY_BASE_MS", 200),
         rate_limit_per_minute=_positive_int("RATE_LIMIT_PER_MINUTE", 10),
+        duplicate_wait_ms=_positive_int("DUPLICATE_WAIT_MS", 60_000),
         log_level=os.environ.get("LOG_LEVEL", "INFO").upper(),
     )

@@ -20,9 +20,19 @@ CREATE TABLE IF NOT EXISTS permissions (
 
 -- One row per admitted call. Rejected calls are never inserted, so they use no quota.
 CREATE TABLE IF NOT EXISTS calls (
-    id          uuid PRIMARY KEY,
-    agent_id    text NOT NULL,
-    tool        text NOT NULL REFERENCES tools (name),
-    admitted_at timestamptz NOT NULL
+    id              uuid PRIMARY KEY,
+    agent_id        text NOT NULL,
+    idempotency_key text NOT NULL,
+    input_hash      text NOT NULL,
+    tool            text NOT NULL REFERENCES tools (name),
+    state           text NOT NULL DEFAULT 'pending'
+                    CHECK (state IN ('pending', 'running', 'succeeded', 'failed')),
+    attempts        integer NOT NULL DEFAULT 0,
+    result          json,  -- json, not jsonb: keeps the tool's answer exactly, even \u0000
+    error           json,
+    outcome_unknown boolean NOT NULL DEFAULT false,
+    admitted_at     timestamptz NOT NULL,
+    finished_at     timestamptz,
+    UNIQUE (agent_id, idempotency_key)  -- one key, one run
 );
 CREATE INDEX IF NOT EXISTS calls_rate_limit ON calls (agent_id, tool, admitted_at);

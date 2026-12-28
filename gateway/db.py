@@ -7,7 +7,9 @@ SCHEMA = (Path(__file__).parent / "schema.sql").read_text()
 
 
 async def _init_connection(conn: asyncpg.Connection) -> None:
-    await conn.set_type_codec("jsonb", schema="pg_catalog", encoder=json.dumps, decoder=json.loads)
+    for name in ("json", "jsonb"):
+        await conn.set_type_codec(
+            name, schema="pg_catalog", encoder=json.dumps, decoder=json.loads)
 
 
 async def connect(database_url: str, pool_size: int) -> asyncpg.Pool:
