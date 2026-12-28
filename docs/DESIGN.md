@@ -1,47 +1,98 @@
 # Design note
 
-Due T+0:45. One page; bullets are fine. Update it at the end and say where you changed your mind. Copy in any chat answer you relied on.
+Stack: Python 3.12, FastAPI, asyncpg with plain SQL, Postgres. No ORM and no Redis: Postgres holds all shared state, so there is one source of truth and it survives a restart. One gateway instance is assumed.
 
 ## 1. Data model
 
-_Your tables and their key columns._
+- `tools`: name (PK), url, input_schema, output_schema, filters (JSON config), max_concurrency, timeout_ms, retry_safe (required), risk_level, breaker_state, breaker_failures, breaker_opened_at, probe_call_id
+- `permissions`: (agent_id, tool) PK. Set through an admin endpoint.
+- `calls`: id (PK), agent_id, tool, idempotency_key, input_hash, masked input, state, attempts, masked result, error, outcome_unknown, holds_slot, admitted_at, finished_at. **UNIQUE (agent_id, idempotency_key)**
+- `audit_log`: seq (PK), call_id, agent_id, tool, event, masked input, outcome, attempts, filter actions, timestamps, prev_hash (UNIQUE), hash
+- `audit_head`: a single row with the last seq, its hash, and an HMAC of both
 
 ## 2. Rate limit
 
-_How it stays exact when many requests arrive at once. Which window type, and why._
+- Sliding window: count the calls admitted for this agent and tool in the last 60 s. A fixed window would allow up to 20 calls around its boundary.
+- Exact under load: take a Postgres advisory lock per (agent, tool), count, then admit, all in one transaction. Use the clock time read after getting the lock.
+- Counts come from `calls`, so they are still right after a restart.
+- Only admitted calls use quota. Replays, rejected calls and retries do not.
 
 ## 3. No double runs
 
-_How idempotency and crash recovery work together. Your call states, and what happens to a call stuck in `running` after a crash._
+- States: `pending -> running -> succeeded | failed`
+- The unique constraint decides who owns a key. The winner runs the tool; a duplicate waits for the final state and returns the same stored result.
+- Same key with different input: 409, because returning the old result would hide an agent bug. We compare a hash of the tool name and the input with its JSON keys sorted. A key belongs to one agent.
+- A call rejected before admission (429, 503) does not use up its key, so the agent can try again with it.
+- The `running` state is committed **before** the tool is contacted. On startup, unfinished calls are marked `failed`; if an attempt was in flight, `outcome_unknown = true`.
+- Why not re-run: we cannot tell whether the tool acted. A reported unknown is safer than a second delete or payment.
+- Retries: up to 3 attempts, with exponential backoff and jitter. Each tool must declare `retry_safe` when registered; there is no default, so its owner has to decide.
+  - Could not connect (request never sent): always retry.
+  - Timeout, dropped connection or 5xx: retry only if `retry_safe` is true. Otherwise stop with `failed` and `outcome_unknown = true`, because a payment may already have gone through.
+  - Tool 4xx: never retry.
+- This is a deliberate departure from "retry every 5xx and timeout": for critical actions, an honest unknown beats a double payment. To try again, the agent checks the tool's own system, then sends a new key.
+- Every attempt sends the call ID as `Idempotency-Key`, so a tool can block duplicates. A tool wrongly marked `retry_safe` could still run twice.
+- Next improvement: an optional `status_url` per tool, looked up by call ID. Done: save the result. Processing: wait. Definitely failed: retry. Not found or no answer: stay unknown, since the first request may still be on its way.
 
 ## 4. Audit chain
 
-_How records link, how concurrent writes avoid forking the chain, and what you store when a tool returns personal data._
+- hash = SHA-256(previous hash + canonical JSON of every field in the record)
+- Writers lock the `audit_head` row, append, then update the head. This gives one writer at a time and no forks; UNIQUE prev_hash is a second guard.
+- A call's final state and its audit record commit in the same transaction. Rejected calls are audited too.
+- `/audit/verify` recomputes the chain and reports the first edited or missing record. The head HMAC, keyed from the environment, exposes deletion of the newest records.
+- Personal data: only masked input and output are stored, in both `calls` and `audit_log`. Raw values are never saved.
+- Known limit: someone with the HMAC key, or who restores an old copy of the whole database, is not caught.
 
 ## 5. Concurrency
 
-_How the per-tool cap and circuit breaker work, and how slots free up after a crash._
+- Cap: under a lock on the tool row, count calls with `holds_slot` and admit only below the maximum. When full, return 503 with `Retry-After`. No queue, because queues hide overload and hold connections open.
+- Breaker: opens after 5 failed attempts in a row, cools down for 10 s, then lets one probe through. Success closes it; failure reopens it. A tool 4xx does not count as a failure.
+- A retry gives up its slot during backoff, then must get a slot and pass the breaker again. If the tool is full at that moment, it counts as a failed attempt.
+- After a crash, startup recovery clears slots and any unfinished probe.
 
 ## 6. Safety filters
 
-_Where they run, how each tool picks its filters, what happens if a filter errors, and what each filter misses._
+- Each filter is one function in a registry. Each tool's `filters` JSON selects and configures them, so changes need no code.
+- If a filter raises an error, the call is denied. Every block or change is audited with the filter name and reason.
+
+| Filter | Misses |
+|---|---|
+| Size limit (always on) | Small inputs that are expensive for the tool |
+| URL guard | DNS that changes after our check, redirects followed by the tool |
+| Injection check | Encoded or unusual patterns; may also flag harmless text |
+| Personal-data masking | Names, addresses, unusual phone formats |
+| Untrusted output | Reworded, encoded or translated instructions |
 
 ## 7. Order of checks
 
-_The order a call goes through size, schema, filters, permission, rate limit and cap, and why._
+1. Size and nesting: cheapest, and protects everything after it
+2. Agent, tool and permission: an agent without access learns nothing about the schema
+3. Schema
+4. Input filters
+5. Idempotency: before the rate limit, so a replay costs no quota
+6. Rate limit
+7. Breaker, then cap
+8. Tool call with retries, output filters, then save and audit
 
-## 8. Features 9–13
+Steps 5-7 are one transaction, so a rejection leaves no half-admitted call.
 
-_How background calls, approvals and credentials would fit your data model, even if you don't reach them._
+## 8. Features 9-13
+
+- Background calls: the same `calls` table plus a worker. A `webhook_deliveries` table holds a fixed delivery ID, attempts and next_attempt_at.
+- Approvals: a `pending_approval` state plus an `approvals` table with expiry and decided_by, which must differ from the calling agent.
+- Credentials: a `tool_credentials` table with versioned, encrypted values and the key in the environment. A call keeps the version it started with.
+- Audit at scale: page by seq; verify from a signed checkpoint, with a periodic full check.
+- Performance: the audit head lock is the likely first bottleneck.
 
 ## 9. Not building
 
-_What you're leaving out, and why._
+- Planned cuts: 9 (background calls), 12 (paging and fast verification) and 13 (performance). They depend on the core being right.
+- 10 (approvals), then 11 (credentials), only if ahead of schedule.
+- No real authentication, UI or multiple gateway instances.
 
 ## Changes during the day
 
-_The change request, answers from the chat that changed a decision, and anything else that changed._
+_Nothing yet._
 
 ## What I've proven
 
-_At the end: each feature, its points, and the test that proves it._
+_Filled in at the end._
