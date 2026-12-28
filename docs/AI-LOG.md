@@ -86,6 +86,26 @@ All URLs in a call are checked at the same time, and a new test covers it.
 
 ---
 
+## Entry 5: a wrong guess about what is slow
+
+**What I asked for**
+
+A performance test, and what slows down first.
+
+**What it got wrong**
+
+Before measuring, the AI wrote in the README that the audit log lock would slow down first.
+
+**How it was caught**
+
+The performance test measured it: the gateway's CPU was the limit, at 98% with 400 calls a second. Waiting for locks only showed up at that rate.
+
+**What changed**
+
+The README and the design note now give the measured answer instead of the guess.
+
+---
+
 ## Decisions I made myself
 
 - **Critical actions need different handling from safe ones.** I raised this with the payment example, and it led to `retry_safe`.

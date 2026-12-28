@@ -116,14 +116,18 @@ Steps 5-7 are one transaction, so a rejection leaves no half-admitted call.
 - **Known limit:** the fast check misses changes before the checkpoint. So the gateway runs a fast check every minute and a full one every 24 hours. The times are stored, so a restart does not reset them.
 - The daily check runs 24 hours after the last one, not at a fixed hour of the night.
 
-Not built. This is how the others would fit:
+**Built: 13, performance target**
+
+- 200 calls a second for 5 minutes: 60,000 calls, no errors, 95% within 8.9 ms, memory flat at 75 MB. Details are in the README.
+- I expected the audit lock to slow down first. It was the gateway's CPU: 54% at 200 calls a second, 98% at 400. Lock waits only showed up at 400.
+
+Not built. This is how feature 9 would fit:
 
 - Background calls: the same `calls` table plus a worker. A `webhook_deliveries` table holds a fixed delivery ID, attempts and next_attempt_at.
-- Performance: the audit head lock is the likely first bottleneck.
 
 ## 9. Not building
 
-- Cut on purpose: 9 (background calls) and 13 (performance). They depend on the core being right.
+- Cut on purpose: 9 (background calls), the largest feature. It depends on the core being right.
 - No real authentication, UI or multiple gateway instances.
 
 ## Changes during the day
@@ -152,8 +156,9 @@ Run all tests with `docker compose run --rm --build tests`. The check numbers ar
 | 10 | Human approval | 5 | `tests/test_approvals.py` | 18 |
 | 11 | Tool credentials | 5 | `tests/test_credentials.py` | 19 |
 | 12 | Audit log at scale | 5 | `tests/test_audit_scale.py`, `tests/test_audit.py` | 20, 21 |
-| | **Total** | **87** | | |
+| 13 | Performance target | 5 | `scripts/perf_test.py`, numbers in the README | 22 |
+| | **Total** | **92** | | |
 
 - Check 3 runs with the circuit breaker set very high, because a tool that fails 30% of the time can open it by chance.
 - To be sure the tests can fail, I removed the rate limit lock, the audit lock, the concurrency lock and the `retry_safe` rule, one at a time. Each time, the matching tests failed.
-- Not tested: checks 16, 17 and 22, which belong to features that are not built.
+- Not tested: checks 16 and 17, which belong to feature 9.

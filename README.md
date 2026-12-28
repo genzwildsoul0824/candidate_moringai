@@ -2,7 +2,7 @@
 
 A service that sits between AI agents and the tools they call. It checks every call, makes sure the same call never runs twice, retries when that is safe, asks a person before risky actions, and records everything in an audit log that shows tampering.
 
-**Status:** features 1-8 and 10-12 are built and tested (87 points). Features 9 and 13 are not built.
+**Status:** features 1-8 and 10-13 are built and tested (92 points). Feature 9 is not built.
 
 - [`docs/API.md`](docs/API.md): endpoints, errors and the tool contract
 - [`docs/DESIGN.md`](docs/DESIGN.md): how it works, why, and which test proves each feature
@@ -64,12 +64,35 @@ docker compose run --rm --build tests
 I chose to prove the core well instead of building everything halfway.
 
 - **9. Background calls and webhooks:** the largest one, and it needs its own crash tests.
-- **13. Performance target:** not measured.
 - **Status check before a retry:** ask the tool "did my call work?" instead of reporting unknown.
 
 ## Performance numbers
 
-**Calls per second and added time (feature 13): not measured, so I claim no numbers.** I used the time for correctness.
+**200 calls a second for 5 minutes, all checks on:** the target is met.
+
+| | Target | Measured |
+|---|---|---|
+| Calls a second | 200 | 200 (60,000 calls) |
+| Time for 95% of calls | under 50 ms | 8.9 ms |
+| Time for 50% / 99% / the slowest | - | 7.3 / 12.2 / 300 ms |
+| Errors | 0 | 0 |
+| Gateway memory | flat | 70 MB at the start, 75 MB after 2 minutes, then no change |
+
+- **How:** `scripts/perf_test.py` sends calls to `echo`, which answers at once. It uses 1,500 agents, because of the limit of 10 calls a minute, and raises the tool's cap to 1,000.
+- **The times are for the whole call,** including the few milliseconds of the tool, so the gateway adds a little less than this.
+- Everything ran on one laptop in Docker: the test, the gateway, the tool and Postgres.
+- **What slows down first:** the gateway's CPU. It is one Python process, so it can use one core. The two higher rates ran for only 15 seconds each:
+
+| Calls a second | 95% of calls | Gateway CPU |
+|---|---|---|
+| 200 | 8.9 ms | 54% |
+| 300 | 10.4 ms | 78% |
+| 400 | 131 ms | 98% |
+
+- At 400, calls also start to wait for each other's database locks.
+- I did not find out what caused the single slowest call (300 ms).
+
+Repeat it with `docker compose run --rm --build tests python scripts/perf_test.py --rate 200 --seconds 300`.
 
 **Checking an audit log of 1,000,000 records,** measured once on my laptop, with the gateway's own check code and Postgres in Docker:
 
@@ -80,11 +103,6 @@ I chose to prove the core well instead of building everything halfway.
 | Fast: 1,000 new records | 0.009 s |
 
 Repeat it with `docker compose run --rm --build tests python scripts/audit_benchmark.py 1000000`.
-
-For feature 13:
-
-- **What I expect to slow down first:** every call locks the same audit log row for a moment, so audit writes happen one at a time.
-- **How I would measure it:** 200 calls a second for 5 minutes against `echo`. That needs at least 1,200 agent and tool pairs, because of the limit of 10 calls a minute. Then compare the total time with the tool's own time.
 
 ## What I'd do before production
 
@@ -97,4 +115,4 @@ For feature 13:
 - **More than one gateway,** with crash recovery that knows which gateway owns each call.
 - **Secrets from a secret manager,** changing `CREDENTIAL_KEY` without entering every API key again, database migrations, and cleaning up old calls.
 - **Metrics and alerts,** for example when a circuit opens or the audit check fails. Today the time per tool is only in the logs.
-- **A load test.**
+- **A load test on real servers,** with slow tools and larger inputs, not only `echo` on a laptop.
