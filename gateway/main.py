@@ -64,7 +64,8 @@ app.include_router(credentials.router)
 async def health(request: Request):
     """200 only when the database answers: without it no call can be served."""
     try:
-        await request.app.state.db.fetchval("SELECT 1", timeout=2)
+        async with asyncio.timeout(2):  # includes the wait for a free connection
+            await request.app.state.db.fetchval("SELECT 1")
     except (OSError, TimeoutError, asyncpg.PostgresError, asyncpg.InterfaceError):
         log.exception("health check failed")
         return JSONResponse({"status": "unavailable", "database": "down"}, status_code=503)

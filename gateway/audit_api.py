@@ -20,6 +20,8 @@ from gateway.logs import log
 
 router = APIRouter()
 Mode = Literal["full", "fast"]
+# A check can take seconds. Without this, many at once would use up the database connections.
+_one_at_a_time = asyncio.Lock()
 
 
 def _sign(key: str, seq: int, last_hash: str) -> str:
@@ -40,7 +42,7 @@ async def _start_from_checkpoint(conn, key: str) -> tuple[int, str]:
 
 async def run_check(state, mode: Mode) -> dict:
     key = state.settings.audit_hmac_key
-    async with state.db.acquire() as conn:
+    async with _one_at_a_time, state.db.acquire() as conn:
         # One snapshot for the log and its head, so calls made meanwhile cannot look like damage.
         async with conn.transaction(isolation="repeatable_read", readonly=True):
             start = await _start_from_checkpoint(conn, key) if mode == "fast" else (0, GENESIS)

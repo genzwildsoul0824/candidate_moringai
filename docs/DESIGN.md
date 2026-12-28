@@ -46,7 +46,7 @@ Stack: Python 3.12, FastAPI, asyncpg with plain SQL, Postgres. No ORM and no Red
 - A call's final state and its audit record commit in the same transaction. Rejected calls are audited too.
 - `/audit/verify` recomputes the chain and reports the first edited or missing record. The head HMAC, keyed from the environment, exposes deletion of the newest records.
 - Personal data: emails and phone numbers are masked in the audit log, always. The result in `calls` is masked too, unless the admin turns masking off for that tool.
-- If the head is changed, the gateway keeps working but never signs it again, so the evidence stays.
+- If the head is changed or deleted, the gateway keeps working but never signs it again, so the evidence stays.
 - Repeats of a key add no record: it is the same call. Malformed requests (400) and missing identity (401) are only in the logs.
 - Known limits: someone with the HMAC key, or who puts back an old signed head with its matching log (or wipes both), is not caught. Catching that needs a copy of the head outside this database.
 
@@ -79,15 +79,15 @@ Stack: Python 3.12, FastAPI, asyncpg with plain SQL, Postgres. No ORM and no Red
 
 1. Size and nesting: cheapest, and protects everything after it
 2. Agent, tool and permission: an agent without access learns nothing about the schema
-3. Schema
-4. Input filters
-5. Idempotency: before the rate limit, so a replay costs no quota
-6. Rate limit
+3. Known idempotency key: a repeat gets its original result, whatever has changed in the tool since, and costs no quota
+4. Schema
+5. Input filters
+6. Rate limit, after checking the key once more under the lock
 7. Breaker, then cap
 8. For a destructive tool, wait for a person. The breaker and cap (step 7) are then checked at approval instead, so a waiting call holds no slot
 9. Tool call with retries, output filters, then save and audit
 
-Steps 5-7 are one transaction, so a rejection leaves no half-admitted call.
+Steps 6 and 7 are one transaction, so a rejection leaves no half-admitted call.
 
 ## 8. Features 9-13
 
@@ -137,6 +137,7 @@ Not built. This is how feature 9 would fit:
 - **Hostile output:** the plan was to flag "ignore previous instructions". It is now blocked by default.
 - **Approvals:** planned as a separate table, built as a state of the call, which is simpler and needs only one lock.
 - **Approver tokens:** at first approvers shared the admin token and typed their name. Now each has their own token.
+- **Order of checks:** a known key is now looked up before the schema and filters. Before, a repeat could be refused because the tool had changed.
 - **One gateway only:** added a database lock, because crash recovery would close the running calls of a second gateway.
 
 ## What I've proven

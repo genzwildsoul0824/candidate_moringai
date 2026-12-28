@@ -1,9 +1,11 @@
+import asyncio
 import threading
 import time
 
+import asyncpg
 import httpx
 import pytest
-from conftest import ADMIN, GATEWAY_URL
+from conftest import ADMIN, GATEWAY_URL, TEST_URL
 
 from gateway.audit import record_hash
 
@@ -152,6 +154,37 @@ def test_a_rewritten_record_with_a_new_hash_is_found(sql, add, verify):
     row = dict(sql("SELECT * FROM audit_log WHERE seq = 3")[0], agent_id="x")
     sql("UPDATE audit_log SET agent_id = 'x', hash = $1 WHERE seq = 3", record_hash(row))
     assert verify("fast")["broken_seq"] == 3
+
+
+def test_many_slow_checks_do_not_use_up_the_connections(api, gateway):
+    """A lock on the table stands in for a log so large that a check takes seconds."""
+    locked, release = threading.Event(), threading.Event()
+
+    async def hold_table():
+        conn = await asyncpg.connect(TEST_URL)
+        async with conn.transaction():
+            await conn.execute("LOCK TABLE audit_log IN ACCESS EXCLUSIVE MODE")
+            locked.set()
+            await asyncio.to_thread(release.wait, 10)
+        await conn.close()
+
+    holder = threading.Thread(target=lambda: asyncio.run(hold_table()))
+    holder.start()
+    assert locked.wait(5)
+    results = []
+    checks = [threading.Thread(target=lambda: results.append(
+        httpx.get(f"{GATEWAY_URL}/audit/verify", timeout=30).json()["status"])) for _ in range(25)]
+    for c in checks:
+        c.start()
+    time.sleep(1)
+    started = time.monotonic()
+    healthy = api.get("/health").status_code
+    took = time.monotonic() - started
+    release.set()
+    for thread in (holder, *checks):
+        thread.join()
+    assert healthy == 200 and took < 0.5
+    assert results == ["ok"] * 25
 
 
 # --- Automatic checks ---

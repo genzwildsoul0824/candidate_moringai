@@ -122,6 +122,24 @@ def test_moving_the_head_back_cannot_hide_a_deletion(six_records, sql, verify, c
     assert verify()["problem"] == "head_changed"  # ... but never re-signs a changed head
 
 
+def test_gateway_keeps_working_after_the_head_is_deleted(
+        six_records, gateway, sql, register, verify):
+    sql("DELETE FROM audit_head")
+    assert verify()["problem"] == "head_changed"
+    gateway.kill()
+    gateway.start()
+
+    async def burst():  # many at once: only one of them may put a head back
+        async with httpx.AsyncClient(base_url=GATEWAY_URL, timeout=30) as client:
+            return await asyncio.gather(*(
+                client.post("/calls", json={"tool": "echo", "input": {}}, headers={
+                    "X-Agent-ID": f"late-{n}", "Idempotency-Key": "k"}) for n in range(5)))
+
+    assert {r.status_code for r in asyncio.run(burst())} == {200}
+    assert sql("SELECT max(seq) AS seq, count(*) AS n FROM audit_log")[0] == (11, 11)
+    assert verify()["problem"] == "head_changed"  # the evidence stays
+
+
 def test_50_writers_at_once_never_fork_the_chain(sql, register, verify):
     register("echo", max_concurrency=100)
 

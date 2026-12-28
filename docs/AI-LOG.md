@@ -106,6 +106,28 @@ The README and the design note now give the measured answer instead of the guess
 
 ---
 
+## Entry 6: three bugs that all the tests had missed
+
+**What I asked for**
+
+A review of the whole project at the end, when all 273 tests passed.
+
+**What it got wrong**
+
+1. A repeated key could get a 422 instead of its original result, if the tool's schema or filters had changed in between.
+2. If someone deleted the signed end of the audit log, every call returned a 500 although the tool had run, and the gateway could not start again.
+3. Many slow audit checks at once used up all database connections, so even `/health` had to wait.
+
+**How it was caught**
+
+The AI read all its code again, and confirmed each bug with a temporary test before changing anything.
+
+**What changed**
+
+All three are fixed, and each has a permanent test. Passing tests only prove the cases we thought of.
+
+---
+
 ## Decisions I made myself
 
 - **Critical actions need different handling from safe ones.** I raised this with the payment example, and it led to `retry_safe`.

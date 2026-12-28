@@ -56,7 +56,15 @@ async def append(conn: asyncpg.Connection, key: str, *, agent_id: str, tool: str
     # the same previous record.
     head = await conn.fetchrow("SELECT seq, hash, mac FROM audit_head FOR UPDATE")
     if head is None:
-        raise RuntimeError("audit_head is missing")
+        # Someone deleted it. Carry on after the last record, but unsigned, so that
+        # /audit/verify keeps reporting the damage. If two writers get here, one inserts.
+        await conn.execute(
+            """INSERT INTO audit_head (seq, hash, mac)
+               SELECT coalesce(max(seq), 0),
+                      coalesce((SELECT hash FROM audit_log ORDER BY seq DESC LIMIT 1), $1),
+                      'invalid'
+               FROM audit_log ON CONFLICT DO NOTHING""", GENESIS)
+        head = await conn.fetchrow("SELECT seq, hash, mac FROM audit_head FOR UPDATE")
     record = {
         "seq": head["seq"] + 1, "call_id": call_id, "request_id": request_id_var.get(),
         "agent_id": agent_id, "tool": tool, "input": input, "outcome": outcome,

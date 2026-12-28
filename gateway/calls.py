@@ -64,13 +64,9 @@ async def admit(db, agent_id: str, key: str, tool: str, input_hash: str, masked_
     With approval_input, the call waits for a person instead of taking a slot.
     A 429 or 503 rolls everything back, so the agent can use the same key again later.
     """
-    # Repeats of a known key skip the lock and the rate limit.
-    if existing := await find_by_key(db, agent_id, key):
-        return existing, False
-
     async with db.acquire() as conn, conn.transaction():
         await lock_rate_limit(conn, agent_id, tool)
-        # A twin request may have been admitted while we waited for the lock.
+        # A twin request may have been admitted since check_and_admit looked for the key.
         if existing := await find_by_key(conn, agent_id, key):
             return existing, False
         await check_rate_limit(conn, agent_id, tool, limit)
@@ -145,11 +141,22 @@ def to_response(call: asyncpg.Record, replayed: bool):
     return AsciiJSONResponse(body, status_code=202, headers=headers)
 
 
+def _same_call(call: asyncpg.Record, input_hash: str) -> asyncpg.Record:
+    if call["input_hash"] != input_hash:
+        raise ApiError(409, "idempotency_key_reused",
+                       "This Idempotency-Key was already used with a different tool or input")
+    return call
+
+
 async def check_and_admit(state, body: CallRequest, agent_id: str, key: str, input_hash: str,
                           masked_input: str):
     """Every check before the tool, in order. Raises ApiError to reject the call."""
     tool = await get_tool(state.db, body.tool)
     await check_permission(state.db, agent_id, tool)
+    # Before the input checks: a repeat gets its original result even if the tool's schema or
+    # filters have changed since. It also skips the locks and the rate limit.
+    if existing := await find_by_key(state.db, agent_id, key):
+        return tool, _same_call(existing, input_hash), False
     check_input(tool["input_schema"], body.input)
     try:
         _, actions = await apply_filters("input", body.input, tool)
@@ -163,10 +170,7 @@ async def check_and_admit(state, body: CallRequest, agent_id: str, key: str, inp
                                state.settings.rate_limit_per_minute,
                                dump_json(body.input) if tool["risk_level"] == "destructive"
                                else None, state.settings.approval_ttl_ms)
-    if call["input_hash"] != input_hash:
-        raise ApiError(409, "idempotency_key_reused",
-                       "This Idempotency-Key was already used with a different tool or input")
-    return tool, call, is_new
+    return tool, _same_call(call, input_hash), is_new
 
 
 @router.post("/calls")

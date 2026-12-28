@@ -110,7 +110,7 @@ curl -X POST http://localhost:8000/calls \
 ```
 
 - `status` is `pending_approval`, `pending`, `running`, `succeeded`, `failed` or `rejected`.
-- **Same key again:** the same status code and body, plus the header `Idempotent-Replayed: true`. The tool does not run again. In errors, only `request_id` differs. If the first call is still running, the request waits for it, up to `DUPLICATE_WAIT_MS` (default 60 s), then answers 202 with the current state.
+- **Same key again:** the same status code and body, plus the header `Idempotent-Replayed: true`. The tool does not run again. This holds even if the tool's schema or filters have changed since, but not if the agent has lost its permission (403). In errors, only `request_id` differs. If the first call is still running, the request waits for it, up to `DUPLICATE_WAIT_MS` (default 60 s), then answers 202 with the current state.
 - **Same key, different tool or input:** 409.
 - A call rejected before it starts (4xx or 503) does not use up its key.
 
@@ -242,6 +242,7 @@ Always a 200. `status` says whether the log is intact:
 
 - `problem` is `edited`, `missing` (deleted, including the newest records) or `head_changed` (the signed end of the log was changed; `broken_seq` is null).
 - Only the first problem is reported.
+- One check runs at a time; others wait for it.
 - `/audit/verify` reads every record. `/audit/verify?mode=fast` starts at the last signed checkpoint, so it reads only newer records, but **misses changes made before the checkpoint**. Every successful check moves the checkpoint.
 - The gateway also checks by itself: fast every `AUDIT_FAST_INTERVAL_S` (default 60), full every `AUDIT_FULL_INTERVAL_S` (default 86400, one day). `GET /audit/status` shows the latest of each, and a problem is written to the log as an error.
 
@@ -308,3 +309,4 @@ Stub tools run at `http://localhost:9000`.
 - Each approver now has their own token. Approvals moved from `/admin/calls/...` to `/approvals/...`, and `X-Approver-ID` is gone.
 - Tool credentials are live.
 - `GET /audit`, `GET /audit/status` and fast verification are live. `/audit/verify` now also returns `checked` and `mode`.
+- Fixed: a repeated key gets its original result even after the tool's settings change.

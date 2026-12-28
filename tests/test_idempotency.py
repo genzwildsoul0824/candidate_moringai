@@ -3,7 +3,7 @@ import uuid
 
 import httpx
 import pytest
-from conftest import GATEWAY_URL
+from conftest import ADMIN, GATEWAY_URL
 
 
 def received(stubs, tool="echo"):
@@ -62,6 +62,31 @@ def test_replay_works_after_a_restart_and_over_the_rate_limit(gateway, stubs, re
     gateway.start()
     assert call("echo", key="k").json() == first.json()
     assert received(stubs) == 10
+
+
+@pytest.mark.parametrize("change", [
+    {"input_schema": {"type": "object", "required": ["new_field"]}},
+    {"input_schema": {"type": "object", "properties": {"q": {"type": "integer"}}}},
+    {"filters": {"injection": "block"}},
+])
+def test_repeat_gets_the_original_result_after_the_tool_changed(stubs, register, call, change):
+    data = {"q": "how does DROP TABLE work?"}
+    register("echo", filters={"injection": "flag"})
+    first = call("echo", data, key="k")
+    assert first.status_code == 200
+    register("echo", **change)
+    assert call("echo", data, key="new").status_code == 422  # a new call follows the new rules
+    again = call("echo", data, key="k")
+    assert again.status_code == 200 and again.json() == first.json()
+    assert call("echo", {"q": "other"}, key="k").status_code == 409
+    assert received(stubs) == 1
+
+
+def test_repeat_is_refused_after_the_agent_lost_its_permission(api, register, call):
+    register("echo")
+    call("echo", key="k")
+    api.put("/admin/agents/agent-1/tools/echo", json={"allowed": False}, headers=ADMIN)
+    assert call("echo", key="k").status_code == 403
 
 
 def test_same_key_with_different_input_is_refused(stubs, register, call):

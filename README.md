@@ -39,7 +39,7 @@ If you ran an older version, first run `docker compose down -v`. It deletes the 
 docker compose run --rm --build tests
 ```
 
-- 273 tests, about 40 seconds.
+- 279 tests, about 40 seconds.
 - They use their own databases, gateways and stub tools, so they do not touch the running ones.
 - The gateway and stubs are real processes. The crash tests kill the gateway with SIGKILL during a call.
 
