@@ -1,0 +1,44 @@
+# Start everything:  docker compose up --build
+# Run the tests:     docker compose run --rm --build tests
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: gateway
+      POSTGRES_PASSWORD: gateway
+      POSTGRES_DB: gateway
+    ports: ["127.0.0.1:5433:5432"]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U gateway -h 127.0.0.1"]
+      interval: 1s
+      timeout: 3s
+      retries: 30
+
+  stubs:
+    build: .
+    command: uvicorn stubs.main:app --host 0.0.0.0 --port 9000 --no-access-log
+    ports: ["127.0.0.1:9000:9000"]
+
+  gateway:
+    build: .
+    environment:
+      DATABASE_URL: postgresql://gateway:gateway@db:5432/gateway
+      TOOL_TIMEOUT_MS: ${TOOL_TIMEOUT_MS:-5000}
+      MAX_ATTEMPTS: ${MAX_ATTEMPTS:-3}
+      RETRY_BASE_MS: ${RETRY_BASE_MS:-200}
+      RATE_LIMIT_PER_MINUTE: ${RATE_LIMIT_PER_MINUTE:-10}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+    ports: ["127.0.0.1:8000:8000"]
+    depends_on:
+      db: { condition: service_healthy }
+      stubs: { condition: service_started }
+
+  # Uses its own database, gateway and stubs, so it never touches the running ones.
+  tests:
+    build: .
+    profiles: [test]
+    command: pytest -q tests
+    environment:
+      ADMIN_DATABASE_URL: postgresql://gateway:gateway@db:5432/gateway
+    depends_on:
+      db: { condition: service_healthy }
