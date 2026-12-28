@@ -13,10 +13,14 @@ import httpx
 import pytest
 
 ADMIN_URL = os.environ["ADMIN_DATABASE_URL"]
-TEST_DB = "gateway_test"
+# Each parallel test worker (gw0, gw1, ...) gets its own database and ports.
+WORKER = int(os.environ.get("PYTEST_XDIST_WORKER", "gw0").removeprefix("gw"))
+TEST_DB = f"gateway_test_{WORKER}"
 TEST_URL = ADMIN_URL.rsplit("/", 1)[0] + "/" + TEST_DB
-GATEWAY_URL = "http://127.0.0.1:8100"
-STUBS_URL = "http://127.0.0.1:9100"
+GATEWAY_URL = f"http://127.0.0.1:{8100 + WORKER}"
+STUBS_URL = f"http://127.0.0.1:{9100 + WORKER}"
+ADMIN_TOKEN = "test-admin-token"
+ADMIN = {"X-Admin-Token": ADMIN_TOKEN}
 
 
 class Service:
@@ -86,7 +90,7 @@ def gateway(tmp_path, stubs):
     """A fresh gateway on an empty database. Tests may kill() and start() it."""
     asyncio.run(_recreate_database())
     service = Service("gateway.main:app", GATEWAY_URL, "/health",
-                      tmp_path / "gateway.log", {"DATABASE_URL": TEST_URL})
+                      tmp_path / "gateway.log", {"DATABASE_URL": TEST_URL, "ADMIN_TOKEN": ADMIN_TOKEN})
     service.start()
     yield service
     service.kill()
@@ -97,3 +101,24 @@ def api(gateway):
     """HTTP client for the gateway."""
     with httpx.Client(base_url=GATEWAY_URL, timeout=30) as client:
         yield client
+
+
+@pytest.fixture
+def register(api):
+    """Registers a stub tool: register("echo") or register("slow", timeout_ms=300)."""
+    def _register(name, stub=None, **settings):
+        spec = {"url": f"{STUBS_URL}/{stub or name}", "input_schema": {"type": "object"},
+                "retry_safe": True, **settings}
+        response = api.put(f"/admin/tools/{name}", json=spec, headers=ADMIN)
+        assert response.status_code in (200, 201), response.text
+        return response
+    return _register
+
+
+@pytest.fixture
+def call(api):
+    """Makes a call as an agent: call("echo", {"a": 1})."""
+    def _call(tool, input=None, agent="agent-1", **headers):
+        return api.post("/calls", json={"tool": tool, "input": input or {}},
+                        headers={"X-Agent-ID": agent, **headers})
+    return _call

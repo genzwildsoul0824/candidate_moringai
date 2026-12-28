@@ -1,17 +1,126 @@
 # API spec
 
-Due T+1:15.
+Base URL: `http://localhost:8000`. Start everything with `docker compose up --build`.
 
-We run our checks from this file, so write it for someone who can't ask you. `brief/2-build-spec.md` (section API) lists what it has to cover.
+**Status:** rows marked _planned_ are the agreed design and are not live yet. The changelog says when each one lands.
 
 ## Gateway API
 
-_How an agent identifies itself, how idempotency keys are sent, your main endpoints with one example request each, and the status code and error shape for every case._
+### Headers
+
+| Header | Used by | Meaning |
+|---|---|---|
+| `X-Agent-ID` | Agents, required | Who is calling. 1-128 characters: letters, digits, `. _ : -` |
+| `X-Admin-Token` | `/admin/...`, required | The `ADMIN_TOKEN` setting. Local default: `dev-admin-token` |
+| `Idempotency-Key` | `POST /calls` (_planned_) | Same key, same call. Belongs to one agent |
+| `X-Request-ID` | Anyone, optional | Returned on every response and written on every log line. Created if missing |
+
+### Endpoints
+
+| Method and path | Who | What |
+|---|---|---|
+| `GET /health` | Anyone | 200 when the gateway and database are up, otherwise 503 |
+| `GET /tools` | Agent | Lists the registered tools |
+| `PUT /admin/tools/{name}` | Admin | Registers a tool (201) or replaces its settings (200) |
+| `POST /calls` | Agent | Runs a tool and waits for its result |
+| `PUT /admin/agents/{agent_id}/tools/{name}` | Admin | _Planned:_ lets an agent use a tool |
+| `GET /calls/{call_id}` | Agent | _Planned:_ looks up one of the agent's own calls |
+| `GET /audit/verify` | Anyone | _Planned:_ checks the audit chain |
+
+### Register a tool
+
+```sh
+curl -X PUT http://localhost:8000/admin/tools/lookup \
+  -H 'X-Admin-Token: dev-admin-token' -H 'Content-Type: application/json' \
+  -d '{"url": "http://stubs:9000/echo", "retry_safe": true,
+       "input_schema": {"type": "object", "properties": {"customer_id": {"type": "integer"}}, "required": ["customer_id"]}}'
+```
+
+| Field | Required | Meaning |
+|---|---|---|
+| `url` | Yes | Where the gateway sends the call |
+| `input_schema` | Yes | JSON Schema, draft 2020-12. `$ref` may only point inside the schema |
+| `retry_safe` | Yes | Whether running the tool twice is harmless. If false, a timeout, dropped connection or 5xx will not be retried |
+| `max_concurrency` | No, default 5 | Most calls in flight at once (_enforcement planned_) |
+| `timeout_ms` | No, default `TOOL_TIMEOUT_MS` | Time limit for one attempt |
+
+These tools are registered at startup: `echo`, `slow`, `flaky`, `people`, `hostile`, `delete-record`. See `seed/tools.json`.
+
+### List tools
+
+```sh
+curl http://localhost:8000/tools -H 'X-Agent-ID: agent-1'
+```
+
+### Call a tool
+
+```sh
+curl -X POST http://localhost:8000/calls \
+  -H 'X-Agent-ID: agent-1' -H 'Idempotency-Key: order-42' -H 'Content-Type: application/json' \
+  -d '{"tool": "echo", "input": {"message": "hello"}}'
+```
+
+```json
+{"call_id": "4c2f...", "status": "succeeded", "result": {"echo": {"message": "hello"}}}
+```
+
+### Errors
+
+Every error has the same shape. `call_id` is added once a call has started.
+
+```json
+{"error": {"code": "invalid_input", "message": "The input does not match the tool's schema",
+           "details": [{"field": "message", "message": "'message' is a required property"}]},
+ "request_id": "9f1c..."}
+```
+
+| Case | Status | `code` |
+|---|---|---|
+| Malformed request or bad tool registration | 400 | `invalid_request` |
+| Missing or bad `X-Agent-ID` | 401 | `agent_id_required` |
+| Missing or wrong admin token | 401 | `admin_token_required` |
+| Unknown tool | 404 | `tool_not_found` |
+| Input does not match the schema | 422 | `invalid_input` |
+| Tool failed | 502 | `tool_failed` |
+| Unexpected gateway error | 500 | `internal_error` |
+| Agent may not use the tool | 403 | `tool_not_allowed` (_planned_) |
+| Rate limit reached | 429 | `rate_limited`, with `Retry-After` (_planned_) |
+| Same key, different input | 409 | `idempotency_key_reused` (_planned_) |
+| Tool at capacity | 503 | `tool_busy`, with `Retry-After` (_planned_) |
+| Circuit open | 503 | `circuit_open`, with `Retry-After` (_planned_) |
+| Blocked by an input filter | 422 | `blocked_by_filter` (_planned_) |
+| Body too large or too deep | 413 | `body_too_large` (_planned_) |
 
 ## Tool contract
 
-_What the gateway sends each stub tool, and what it expects back._
+The gateway sends each attempt as:
+
+```
+POST <the tool's url>
+Content-Type: application/json
+Idempotency-Key: <call_id>
+X-Request-ID: <request ID>
+
+<the call's input, unchanged>
+```
+
+- `Idempotency-Key` is the gateway's call ID, not the agent's key. It will stay the same for every retry, so a tool can block duplicates.
+- **Success:** any 2xx with a JSON body, which becomes `result`.
+- **Failure:** any other status (redirects are not followed), a body that is not JSON, a dropped connection, or no complete answer within `timeout_ms`.
+
+### Stub controls, for tests
+
+Stub tools run at `http://localhost:9000`.
+
+| Request | What it does |
+|---|---|
+| `GET /_stats/{tool}` | Calls received, their call IDs, and current and peak calls in flight |
+| `POST /_config/flaky` | For example `{"failure_rate": 1, "failure_kind": "error"}`. Kinds: `error`, `drop`, `random` |
+| `POST /_config/hostile` | For example `{"mode": "injection"}`. Modes: `ok`, `injection`, `oversized`, `wrong_shape`, `random` |
+| `POST /_reset` | Clears the counters and restores defaults |
+
+`slow` accepts `{"seconds": 3}`; without it, it takes 1-10 seconds.
 
 ## Changelog
 
-_What changed after T+1:15, and when._
+- Step 3: health, tool registration, tool listing and basic calls are live.

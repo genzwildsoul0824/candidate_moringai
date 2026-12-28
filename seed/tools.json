@@ -1,0 +1,84 @@
+{
+  "tools": {
+    "echo": {
+      "url": "http://stubs:9000/echo",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "message": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "message"
+        ],
+        "additionalProperties": false
+      },
+      "retry_safe": true,
+      "max_concurrency": 50
+    },
+    "slow": {
+      "url": "http://stubs:9000/slow",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "seconds": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 60
+          }
+        },
+        "required": [],
+        "additionalProperties": false
+      },
+      "retry_safe": true
+    },
+    "flaky": {
+      "url": "http://stubs:9000/flaky",
+      "input_schema": {
+        "type": "object"
+      },
+      "retry_safe": true,
+      "max_concurrency": 20
+    },
+    "people": {
+      "url": "http://stubs:9000/people",
+      "input_schema": {
+        "type": "object"
+      },
+      "retry_safe": true
+    },
+    "hostile": {
+      "url": "http://stubs:9000/hostile",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "url": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "url"
+        ],
+        "additionalProperties": false
+      },
+      "retry_safe": true
+    },
+    "delete-record": {
+      "url": "http://stubs:9000/delete-record",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "record_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "record_id"
+        ],
+        "additionalProperties": false
+      },
+      "retry_safe": false
+    }
+  }
+}

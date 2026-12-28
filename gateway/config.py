@@ -10,9 +10,18 @@ def _positive_int(name: str, default: int) -> int:
     return value
 
 
+def _required(name: str) -> str:
+    value = os.environ.get(name, "")
+    if not value:
+        raise ValueError(f"{name} must be set")
+    return value
+
+
 @dataclass(frozen=True)
 class Settings:
     database_url: str
+    admin_token: str
+    seed_file: str | None
     db_pool_size: int
     tool_timeout_ms: int
     max_attempts: int
@@ -23,7 +32,9 @@ class Settings:
 
 def load_settings() -> Settings:
     return Settings(
-        database_url=os.environ["DATABASE_URL"],
+        database_url=_required("DATABASE_URL"),
+        admin_token=_required("ADMIN_TOKEN"),
+        seed_file=os.environ.get("SEED_FILE") or None,
         db_pool_size=_positive_int("DB_POOL_SIZE", 20),
         tool_timeout_ms=_positive_int("TOOL_TIMEOUT_MS", 5000),
         max_attempts=_positive_int("MAX_ATTEMPTS", 3),

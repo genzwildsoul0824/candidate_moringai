@@ -54,11 +54,13 @@ class RequestIdMiddleware:
         token = request_id_var.set(request_id)
         started = time.perf_counter()
         status = 500
+        response_started = False
 
         async def send_with_id(message):
-            nonlocal status
+            nonlocal status, response_started
             if message["type"] == "http.response.start":
                 status = message["status"]
+                response_started = True
                 message["headers"] = [
                     *message.get("headers", []),
                     (b"x-request-id", request_id.encode()),
@@ -67,6 +69,20 @@ class RequestIdMiddleware:
 
         try:
             await self.app(scope, receive, send_with_id)
+        except Exception:
+            # Handled here so the traceback and the response both carry the request ID.
+            log.exception("unhandled error")
+            if response_started:
+                raise
+            body = json.dumps({
+                "error": {"code": "internal_error", "message": "Unexpected error", "details": None},
+                "request_id": request_id,
+            }).encode()
+            await send_with_id({"type": "http.response.start", "status": 500, "headers": [
+                (b"content-type", b"application/json"),
+                (b"content-length", str(len(body)).encode()),
+            ]})
+            await send({"type": "http.response.body", "body": body})
         finally:
             log.info("request", extra={"fields": {
                 "method": scope["method"],

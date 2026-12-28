@@ -23,6 +23,8 @@ services:
     build: .
     environment:
       DATABASE_URL: postgresql://gateway:gateway@db:5432/gateway
+      ADMIN_TOKEN: ${ADMIN_TOKEN:-dev-admin-token}
+      SEED_FILE: /app/seed/tools.json
       TOOL_TIMEOUT_MS: ${TOOL_TIMEOUT_MS:-5000}
       MAX_ATTEMPTS: ${MAX_ATTEMPTS:-3}
       RETRY_BASE_MS: ${RETRY_BASE_MS:-200}
@@ -37,7 +39,7 @@ services:
   tests:
     build: .
     profiles: [test]
-    command: pytest -q tests
+    command: pytest -q -n 4 tests
     environment:
       ADMIN_DATABASE_URL: postgresql://gateway:gateway@db:5432/gateway
     depends_on:

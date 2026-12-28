@@ -26,9 +26,29 @@ Every tool must now declare `retry_safe`. If it is false, a timeout, dropped con
 
 ---
 
+## Entry 2: tests passed, but on old code
+
+**What I asked for**
+
+The tool registry, with tests.
+
+**What it got wrong**
+
+The AI rebuilt the images with `docker compose build`, which skips the `tests` service because it is in a separate profile. The tests ran on the previous step's code and passed.
+
+**How it was caught**
+
+The AI noticed the run reported 7 tests, the old number, although new ones had been added.
+
+**What changed**
+
+Tests are always run with `docker compose run --rm --build tests`, and we check the test count, not only "passed".
+
+---
+
 ## Decisions I made myself
 
 - **Critical actions need different handling from safe ones.** I raised this with the payment example, and it led to `retry_safe`.
 - **Check a tool's status before retrying.** This was my idea. We postponed it as an optional `status_url` so the core features come first.
 
-The AI proposed these, and I agreed after discussing each one: no re-run after a crash, a sliding window for the rate limit, a 409 for the same key with different input, and an immediate 503 when a tool is full.
+The AI proposed these, and I agreed after discussing each one: admin-only tool registration, no re-run after a crash, a sliding window for the rate limit, a 409 for the same key with different input, and an immediate 503 when a tool is full.

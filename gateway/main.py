@@ -1,10 +1,14 @@
 from contextlib import asynccontextmanager
 
 import asyncpg
+import httpx
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 
+from gateway import calls, registry
 from gateway.config import load_settings
+from gateway.db import connect
+from gateway.errors import install_error_handlers
 from gateway.logs import RequestIdMiddleware, log, setup_logging
 
 settings = load_settings()
@@ -13,16 +17,25 @@ setup_logging(settings.log_level)
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    app.state.db = await asyncpg.create_pool(
-        settings.database_url, min_size=1, max_size=settings.db_pool_size
-    )
-    log.info("gateway started")
-    yield
+    app.state.settings = settings
+    app.state.db = await connect(settings.database_url, settings.db_pool_size)
+    if settings.seed_file:
+        await registry.load_seed(app.state.db, settings.seed_file)
+    # Our own timeout covers each attempt. trust_env=False ignores proxy variables.
+    async with httpx.AsyncClient(
+        timeout=None, trust_env=False, limits=httpx.Limits(max_connections=None)
+    ) as client:
+        app.state.http = client
+        log.info("gateway started")
+        yield
     await app.state.db.close()
 
 
 app = FastAPI(title="Agent Tool Gateway", lifespan=lifespan)
 app.add_middleware(RequestIdMiddleware)
+install_error_handlers(app)
+app.include_router(registry.router)
+app.include_router(calls.router)
 
 
 @app.get("/health")
