@@ -24,6 +24,7 @@ CREATE TABLE IF NOT EXISTS calls (
     agent_id        text NOT NULL,
     idempotency_key text NOT NULL,
     input_hash      text NOT NULL,
+    input           text NOT NULL,  -- masked JSON, for the audit record
     tool            text NOT NULL REFERENCES tools (name),
     state           text NOT NULL DEFAULT 'pending'
                     CHECK (state IN ('pending', 'running', 'succeeded', 'failed')),
@@ -36,3 +37,31 @@ CREATE TABLE IF NOT EXISTS calls (
     UNIQUE (agent_id, idempotency_key)  -- one key, one run
 );
 CREATE INDEX IF NOT EXISTS calls_rate_limit ON calls (agent_id, tool, admitted_at);
+CREATE INDEX IF NOT EXISTS calls_unfinished ON calls (admitted_at)
+    WHERE state IN ('pending', 'running');
+
+-- input and output are text, so the exact characters that were hashed are kept.
+CREATE TABLE IF NOT EXISTS audit_log (
+    seq         bigint PRIMARY KEY,
+    call_id     uuid,          -- NULL: rejected before it became a call
+    request_id  text,
+    agent_id    text NOT NULL,
+    tool        text NOT NULL,
+    input       text NOT NULL, -- masked
+    outcome     text NOT NULL, -- succeeded | failed | rejected
+    detail      text,          -- why it failed or was rejected
+    output      text,          -- masked
+    attempts    integer NOT NULL,
+    started_at  timestamptz NOT NULL,
+    finished_at timestamptz NOT NULL,
+    prev_hash   text NOT NULL UNIQUE,
+    hash        text NOT NULL
+);
+
+-- Exactly one row: the newest record, signed with AUDIT_HMAC_KEY.
+CREATE TABLE IF NOT EXISTS audit_head (
+    only_row boolean PRIMARY KEY DEFAULT true CHECK (only_row),
+    seq      bigint NOT NULL,
+    hash     text NOT NULL,
+    mac      text NOT NULL
+);

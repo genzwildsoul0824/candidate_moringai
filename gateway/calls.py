@@ -5,17 +5,19 @@ import json
 import re
 import time
 import uuid
+from datetime import datetime, timezone
 from typing import Annotated
 
 import asyncpg
 from fastapi import APIRouter, Depends, Header, Request
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 
+from gateway import audit
 from gateway.auth import AgentId
 from gateway.errors import ApiError, AsciiJSONResponse, error_response
 from gateway.execution import run_call
 from gateway.policy import check_permission, check_rate_limit, lock_rate_limit
-from gateway.registry import check_input, get_tool
+from gateway.registry import TOOL_NAME_PATTERN, check_input, get_tool
 
 router = APIRouter()
 FINAL_STATES = ("succeeded", "failed")
@@ -24,7 +26,7 @@ POLL_SECONDS = 0.05
 
 class CallRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    tool: str
+    tool: str = Field(pattern=TOOL_NAME_PATTERN)
     input: dict
 
 
@@ -52,7 +54,7 @@ async def find_by_key(conn, agent_id: str, key: str) -> asyncpg.Record | None:
         "SELECT * FROM calls WHERE agent_id = $1 AND idempotency_key = $2", agent_id, key)
 
 
-async def admit(db, agent_id: str, key: str, tool: str, input_hash: str,
+async def admit(db, agent_id: str, key: str, tool: str, input_hash: str, masked_input: str,
                 limit: int) -> tuple[asyncpg.Record, bool]:
     """Returns (call, is_new). Only the request that gets is_new=True may run the tool.
 
@@ -69,10 +71,10 @@ async def admit(db, agent_id: str, key: str, tool: str, input_hash: str,
             return existing, False
         await check_rate_limit(conn, agent_id, tool, limit)
         call = await conn.fetchrow(
-            """INSERT INTO calls (id, agent_id, idempotency_key, input_hash, tool, admitted_at)
-               VALUES ($1, $2, $3, $4, $5, clock_timestamp())
+            """INSERT INTO calls (id, agent_id, idempotency_key, input_hash, input, tool, admitted_at)
+               VALUES ($1, $2, $3, $4, $5, $6, clock_timestamp())
                ON CONFLICT (agent_id, idempotency_key) DO NOTHING RETURNING *""",
-            uuid.uuid4(), agent_id, key, input_hash, tool)
+            uuid.uuid4(), agent_id, key, input_hash, masked_input, tool)
         if call is None:
             # Same key sent for two tools at once: they use different locks, but the
             # unique constraint still lets only one in.
@@ -115,29 +117,47 @@ def to_response(call: asyncpg.Record, replayed: bool):
     return AsciiJSONResponse(body, status_code=202, headers=headers)
 
 
+async def check_and_admit(state, body: CallRequest, agent_id: str, key: str, input_hash: str,
+                          masked_input: str):
+    """Every check before the tool, in order. Raises ApiError to reject the call."""
+    tool = await get_tool(state.db, body.tool)
+    await check_permission(state.db, agent_id, tool)
+    check_input(tool["input_schema"], body.input)
+    call, is_new = await admit(state.db, agent_id, key, body.tool, input_hash, masked_input,
+                               state.settings.rate_limit_per_minute)
+    if call["input_hash"] != input_hash:
+        raise ApiError(409, "idempotency_key_reused",
+                       "This Idempotency-Key was already used with a different tool or input")
+    return tool, call, is_new
+
+
 @router.post("/calls")
 async def create_call(body: CallRequest, request: Request, agent_id: AgentId,
                       key: IdempotencyKey):
     state = request.app.state
-    tool = await get_tool(state.db, body.tool)
-    await check_permission(state.db, agent_id, tool)
-    check_input(tool["input_schema"], body.input)
-
+    started_at = datetime.now(timezone.utc)
     input_hash = fingerprint(body.tool, body.input)
-    call, is_new = await admit(state.db, agent_id, key, body.tool, input_hash,
-                               state.settings.rate_limit_per_minute)
-    if is_new:
-        # A separate task, shielded: if this request is cancelled, the call still finishes.
-        task = asyncio.create_task(run_call(state, str(call["id"]), tool, body.input))
-        state.running.add(task)
-        task.add_done_callback(state.running.discard)
-        return to_response(await asyncio.shield(task), replayed=False)
+    masked_input = audit.masked_json(body.input)
+    try:
+        tool, call, is_new = await check_and_admit(
+            state, body, agent_id, key, input_hash, masked_input)
+    except ApiError as rejection:
+        async with state.db.acquire() as conn, conn.transaction():
+            await audit.append(
+                conn, state.settings.audit_hmac_key, agent_id=agent_id, tool=body.tool,
+                input=masked_input, outcome="rejected", detail=rejection.code,
+                started_at=started_at)
+        raise
 
-    if call["input_hash"] != input_hash:
-        raise ApiError(409, "idempotency_key_reused",
-                       "This Idempotency-Key was already used with a different tool or input")
-    call = await wait_until_final(state.db, call, state.settings.duplicate_wait_ms)
-    return to_response(call, replayed=True)
+    if not is_new:
+        call = await wait_until_final(state.db, call, state.settings.duplicate_wait_ms)
+        return to_response(call, replayed=True)
+
+    # A separate task, shielded: if this request is cancelled, the call still finishes.
+    task = asyncio.create_task(run_call(state, str(call["id"]), tool, body.input))
+    state.running.add(task)
+    task.add_done_callback(state.running.discard)
+    return to_response(await asyncio.shield(task), replayed=False)
 
 
 @router.get("/calls/{call_id}")

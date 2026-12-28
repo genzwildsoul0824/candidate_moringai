@@ -5,7 +5,7 @@ import httpx
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 
-from gateway import calls, policy, registry
+from gateway import audit, calls, policy, recovery, registry
 from gateway.config import load_settings
 from gateway.db import connect
 from gateway.errors import install_error_handlers
@@ -18,7 +18,11 @@ setup_logging(settings.log_level)
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     app.state.settings = settings
+    instance_lock = await recovery.become_only_instance(
+        settings.database_url, settings.instance_wait_ms)
     app.state.db = await connect(settings.database_url, settings.db_pool_size)
+    await audit.init_audit(app.state.db, settings.audit_hmac_key)
+    await recovery.recover_calls(app.state)
     if settings.seed_file:
         await registry.load_seed(app.state.db, settings.seed_file)
     app.state.running = set()  # keeps a reference, or Python may drop a running task
@@ -32,6 +36,7 @@ async def lifespan(app: FastAPI):
         log.info("gateway started")
         yield
     await app.state.db.close()
+    await instance_lock.close()
 
 
 app = FastAPI(title="Agent Tool Gateway", lifespan=lifespan)
@@ -40,6 +45,7 @@ install_error_handlers(app)
 app.include_router(registry.router)
 app.include_router(policy.router)
 app.include_router(calls.router)
+app.include_router(audit.router)
 
 
 @app.get("/health")

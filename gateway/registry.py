@@ -15,7 +15,8 @@ from gateway.auth import AgentId, require_admin
 from gateway.errors import ApiError
 
 router = APIRouter()
-ToolName = Annotated[str, Path(pattern=r"^[a-z0-9][a-z0-9_-]{0,63}$")]
+TOOL_NAME_PATTERN = r"^[a-z0-9][a-z0-9_-]{0,63}$"
+ToolName = Annotated[str, Path(pattern=TOOL_NAME_PATTERN)]
 MAX_REPORTED_ERRORS = 20
 
 

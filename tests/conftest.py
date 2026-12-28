@@ -91,7 +91,8 @@ def gateway(tmp_path, stubs):
     """A fresh gateway on an empty database. Tests may kill() and start() it."""
     asyncio.run(_recreate_database())
     service = Service("gateway.main:app", GATEWAY_URL, "/health",
-                      tmp_path / "gateway.log", {"DATABASE_URL": TEST_URL, "ADMIN_TOKEN": ADMIN_TOKEN})
+                      tmp_path / "gateway.log", {"DATABASE_URL": TEST_URL, "ADMIN_TOKEN": ADMIN_TOKEN,
+                       "AUDIT_HMAC_KEY": "test-audit-key"})
     service.start()
     yield service
     service.kill()

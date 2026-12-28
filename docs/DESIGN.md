@@ -25,6 +25,7 @@ Stack: Python 3.12, FastAPI, asyncpg with plain SQL, Postgres. No ORM and no Red
 - Same key with different input: 409, because returning the old result would hide an agent bug. We compare a hash of the tool name and the input with its JSON keys sorted. A key belongs to one agent.
 - A call rejected before admission (429, 503) does not use up its key, so the agent can try again with it.
 - The `running` state is committed **before** the tool is contacted. On startup, unfinished calls are marked `failed`; if an attempt was in flight, `outcome_unknown = true`.
+- Startup recovery is only safe with one gateway, so a database lock stops a second one from starting on the same database.
 - Why not re-run: we cannot tell whether the tool acted. A reported unknown is safer than a second delete or payment.
 - Retries: up to 3 attempts, with exponential backoff and jitter. Each tool must declare `retry_safe` when registered; there is no default, so its owner has to decide.
   - Could not connect (request never sent): always retry.
@@ -41,7 +42,9 @@ Stack: Python 3.12, FastAPI, asyncpg with plain SQL, Postgres. No ORM and no Red
 - A call's final state and its audit record commit in the same transaction. Rejected calls are audited too.
 - `/audit/verify` recomputes the chain and reports the first edited or missing record. The head HMAC, keyed from the environment, exposes deletion of the newest records.
 - Personal data: only masked input and output are stored, in both `calls` and `audit_log`. Raw values are never saved.
-- Known limit: someone with the HMAC key, or who restores an old copy of the whole database, is not caught.
+- If the head is changed, the gateway keeps working but never signs it again, so the evidence stays.
+- Repeats of a key add no record: it is the same call. 400s and 401s are only logged.
+- Known limits: someone with the HMAC key, or who puts back an old signed head with its matching log (or wipes both), is not caught. Catching that needs a copy of the head outside this database.
 
 ## 5. Concurrency
 

@@ -25,7 +25,7 @@ Base URL: `http://localhost:8000`. Start everything with `docker compose up --bu
 | `POST /calls` | Agent | Runs a tool and waits for its result |
 | `PUT /admin/agents/{agent_id}/tools/{name}` | Admin | Allows or blocks one agent for one tool |
 | `GET /calls/{call_id}` | Agent | Looks up one of the agent's own calls |
-| `GET /audit/verify` | Anyone | _Planned:_ checks the audit chain |
+| `GET /audit/verify` | Anyone | Checks the audit chain |
 
 ### Register a tool
 
@@ -99,7 +99,7 @@ curl -X POST http://localhost:8000/calls \
  "attempts": 1, "outcome_unknown": true}
 ```
 
-- `reason` is `timeout`, `connection_failed`, `connection_dropped`, `tool_error`, `tool_rejected`, `bad_response` or `internal_error`.
+- `reason` is `timeout`, `connection_failed`, `connection_dropped`, `tool_error`, `tool_rejected`, `bad_response`, `gateway_crashed` or `internal_error`.
 - `outcome_unknown: true` means the tool may have done the work. Check the tool's own system, then use a **new** key to try again.
 
 ### Look up a call
@@ -139,6 +139,29 @@ Every error has the same shape. `call_id` is added once a call has started.
 | Blocked by an input filter | 422 | `blocked_by_filter` (_planned_) |
 | Body too large or too deep | 413 | `body_too_large` (_planned_) |
 
+### Crash and restart
+
+A call cut off by a gateway crash is closed at the next start as `failed`, with reason `gateway_crashed`. The tool is never called again. `outcome_unknown` is true if the tool may have acted. Send the same key, or look the call up, to see it.
+
+### Audit log
+
+```sh
+curl http://localhost:8000/audit/verify
+```
+
+Always a 200. `status` says whether the log is intact:
+
+```json
+{"status": "ok", "records": 128}
+{"status": "broken", "broken_seq": 42, "problem": "edited", "message": "Record 42 was edited"}
+```
+
+- `problem` is `edited`, `missing` (deleted, including the newest records) or `head_changed` (the signed end of the log was changed; `broken_seq` is null).
+- Only the first problem is reported.
+- The records are in the table `audit_log`: `docker compose exec db psql -U gateway -c "SELECT seq, agent_id, tool, outcome, detail FROM audit_log ORDER BY seq DESC LIMIT 5"`
+- Every finished call has one record, and so does every rejection by a check on the call itself. Repeats of a key add none, because it is the same call. Malformed requests (400) and missing identity (401) only appear in the logs.
+- Emails and phone numbers are masked before they are stored.
+
 ## Tool contract
 
 The gateway sends each attempt as:
@@ -174,3 +197,4 @@ Stub tools run at `http://localhost:9000`.
 - Step 3: health, tool registration, tool listing and basic calls are live.
 - Step 4: permissions, default tools and the rate limit are live. `GET /tools` now includes `allowed`.
 - Step 5: idempotency, retries and call lookup are live. `Idempotency-Key` is required.
+- Step 7: crash recovery, the audit log and `/audit/verify` are live.

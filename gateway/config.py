@@ -21,6 +21,7 @@ def _required(name: str) -> str:
 class Settings:
     database_url: str
     admin_token: str
+    audit_hmac_key: str
     seed_file: str | None
     db_pool_size: int
     tool_timeout_ms: int
@@ -28,6 +29,7 @@ class Settings:
     retry_base_ms: int
     rate_limit_per_minute: int
     duplicate_wait_ms: int
+    instance_wait_ms: int
     log_level: str
 
 
@@ -35,6 +37,7 @@ def load_settings() -> Settings:
     return Settings(
         database_url=_required("DATABASE_URL"),
         admin_token=_required("ADMIN_TOKEN"),
+        audit_hmac_key=_required("AUDIT_HMAC_KEY"),
         seed_file=os.environ.get("SEED_FILE") or None,
         db_pool_size=_positive_int("DB_POOL_SIZE", 20),
         tool_timeout_ms=_positive_int("TOOL_TIMEOUT_MS", 5000),
@@ -42,5 +45,6 @@ def load_settings() -> Settings:
         retry_base_ms=_positive_int("RETRY_BASE_MS", 200),
         rate_limit_per_minute=_positive_int("RATE_LIMIT_PER_MINUTE", 10),
         duplicate_wait_ms=_positive_int("DUPLICATE_WAIT_MS", 60_000),
+        instance_wait_ms=_positive_int("INSTANCE_WAIT_MS", 30_000),
         log_level=os.environ.get("LOG_LEVEL", "INFO").upper(),
     )
