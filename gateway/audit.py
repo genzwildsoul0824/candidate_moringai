@@ -10,12 +10,10 @@ import json
 from datetime import datetime, timezone
 
 import asyncpg
-from fastapi import APIRouter, Request
 
 from gateway.logs import log, request_id_var
 from gateway.masking import mask
 
-router = APIRouter()
 GENESIS = "0" * 64
 # Every column except the hash itself. Anything left out could be edited unnoticed.
 HASHED = ("seq", "call_id", "request_id", "agent_id", "tool", "input", "outcome", "detail",
@@ -86,37 +84,31 @@ def _broken(seq: int | None, problem: str, message: str) -> dict:
     return {"status": "broken", "broken_seq": seq, "problem": problem, "message": message}
 
 
-async def verify_chain(conn: asyncpg.Connection, key: str) -> dict:
-    """Walks the log from the start and reports the first problem."""
-    last_seq, last_hash = 0, GENESIS
-    async for row in conn.cursor("SELECT * FROM audit_log ORDER BY seq", prefetch=500):
+async def verify_chain(conn: asyncpg.Connection, key: str, last_seq: int = 0,
+                       last_hash: str = GENESIS) -> tuple[dict, str]:
+    """Walks the log after last_seq. Returns a report with the first problem, and the last hash."""
+    async for row in conn.cursor(
+            "SELECT * FROM audit_log WHERE seq > $1 ORDER BY seq", last_seq, prefetch=500):
         seq = row["seq"]
         if seq != last_seq + 1:
             return _broken(last_seq + 1, "missing",
-                           f"Records {last_seq + 1} to {seq - 1} are missing")
+                           f"Records {last_seq + 1} to {seq - 1} are missing"), last_hash
         if record_hash(row) != row["hash"]:
-            return _broken(seq, "edited", f"Record {seq} was edited")
+            return _broken(seq, "edited", f"Record {seq} was edited"), last_hash
         if row["prev_hash"] != last_hash:
             # This record is intact, so the one before it was edited and given a new hash.
-            return _broken(last_seq, "edited", f"Record {last_seq} was edited")
+            return _broken(last_seq, "edited", f"Record {last_seq} was edited"), last_hash
         last_seq, last_hash = seq, row["hash"]
 
     head = await conn.fetchrow("SELECT seq, hash, mac FROM audit_head")
     if head is None or not hmac.compare_digest(
             head["mac"], sign_head(key, head["seq"], head["hash"])):
-        return _broken(None, "head_changed", "The signed end of the log was changed or removed")
+        return _broken(None, "head_changed",
+                       "The signed end of the log was changed or removed"), last_hash
     if last_seq < head["seq"]:
-        return _broken(last_seq + 1, "missing",
-                       f"The newest records, {last_seq + 1} to {head['seq']}, are missing")
+        return _broken(last_seq + 1, "missing", f"The newest records, {last_seq + 1} to "
+                       f"{head['seq']}, are missing"), last_hash
     if (last_seq, last_hash) != (head["seq"], head["hash"]):
-        return _broken(last_seq, "edited", f"Record {last_seq} does not match the signed end")
-    return {"status": "ok", "records": last_seq}
-
-
-@router.get("/audit/verify")
-async def verify(request: Request):
-    state = request.app.state
-    # One snapshot for the log and its head, so calls made meanwhile cannot look like damage.
-    async with state.db.acquire() as conn:
-        async with conn.transaction(isolation="repeatable_read", readonly=True):
-            return await verify_chain(conn, state.settings.audit_hmac_key)
+        return _broken(last_seq, "edited",
+                       f"Record {last_seq} does not match the signed end"), last_hash
+    return {"status": "ok", "records": last_seq}, last_hash

@@ -7,7 +7,7 @@ from cryptography.fernet import Fernet
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 
-from gateway import approvals, audit, calls, credentials, policy, recovery, registry
+from gateway import approvals, audit, audit_api, calls, credentials, policy, recovery, registry
 from gateway.config import load_settings
 from gateway.db import connect
 from gateway.errors import install_error_handlers
@@ -38,9 +38,11 @@ async def lifespan(app: FastAPI):
     ) as client:
         app.state.http = client
         log.info("gateway started")
-        sweeper = asyncio.create_task(approvals.expire_approvals(app.state))
+        background = [asyncio.create_task(approvals.expire_approvals(app.state)),
+                      asyncio.create_task(audit_api.check_automatically(app.state))]
         yield
-        sweeper.cancel()
+        for task in background:
+            task.cancel()
     await app.state.db.close()
     await instance_lock.close()
 
@@ -53,7 +55,7 @@ install_error_handlers(app)
 app.include_router(registry.router)
 app.include_router(policy.router)
 app.include_router(calls.router)
-app.include_router(audit.router)
+app.include_router(audit_api.router)
 app.include_router(approvals.router)
 app.include_router(credentials.router)
 

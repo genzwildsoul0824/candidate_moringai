@@ -95,7 +95,8 @@ def test_crash_under_load_leaves_nothing_stuck_or_unaudited(gateway, api, stubs,
     assert sorted(audited) == sorted(c["id"] for c in calls)  # exactly one record each
     tool_ids = stubs.get("/_stats/slow").json()["call_ids"]
     assert len(tool_ids) == len(set(tool_ids))
-    assert api.get("/audit/verify").json() == {"status": "ok", "records": len(calls)}
+    assert api.get("/audit/verify").json() == {"status": "ok", "records": len(calls), "checked": len(calls),
+                         "mode": "full"}
 
 
 def test_second_gateway_cannot_start_and_close_running_calls(gateway, stubs, register, call,

@@ -2,7 +2,7 @@
 
 A service that sits between AI agents and the tools they call. It checks every call, makes sure the same call never runs twice, retries when that is safe, asks a person before risky actions, and records everything in an audit log that shows tampering.
 
-**Status:** features 1-8, 10 and 11 are built and tested (82 points). Features 9, 12 and 13 are not built, except that `/audit/verify` also catches deleted newest records.
+**Status:** features 1-8 and 10-12 are built and tested (87 points). Features 9 and 13 are not built.
 
 - [`docs/API.md`](docs/API.md): endpoints, errors and the tool contract
 - [`docs/DESIGN.md`](docs/DESIGN.md): how it works, why, and which test proves each feature
@@ -39,7 +39,7 @@ If you ran an older version, first run `docker compose down -v`. It deletes the 
 docker compose run --rm --build tests
 ```
 
-- 257 tests, about 30 seconds.
+- 273 tests, about 40 seconds.
 - They use their own databases, gateways and stub tools, so they do not touch the running ones.
 - The gateway and stubs are real processes. The crash tests kill the gateway with SIGKILL during a call.
 
@@ -55,6 +55,7 @@ docker compose run --rm --build tests
 - **Suspicious input and hostile output are blocked by default.** The admin can choose `flag` for a tool. *Trade-off:* some harmless text is blocked too.
 - **A person approves each destructive call.** Even an agent tricked by hidden text cannot delete anything alone. *Trade-off:* the agent has to wait, and the real input is stored until the decision, because the tool needs it.
 - **Tool API keys are encrypted, and removed from tool answers.** Encrypting is not enough, because a tool could send its key back. *Trade-off:* anyone with both the database and `CREDENTIAL_KEY` can read them.
+- **Two ways to check the audit log.** The fast check reads only new records, and runs every minute. The full check reads everything, and runs every 24 hours. *Trade-off:* an edit to an old record can go unnoticed for up to a day, unless someone asks for a full check.
 - **Our own simple filters, not a detection library.** Fast and easy to explain. *Trade-off:* reworded attacks get through.
 - **Everything is in Postgres, and only one gateway can run.** Simple, and it survives a crash. *Trade-off:* no second gateway for more load or for backup.
 
@@ -63,13 +64,24 @@ docker compose run --rm --build tests
 I chose to prove the core well instead of building everything halfway.
 
 - **9. Background calls and webhooks:** the largest one, and it needs its own crash tests.
-- **12. Audit log at scale:** no paging, and `/audit/verify` reads the whole log each time.
 - **13. Performance target:** not measured.
 - **Status check before a retry:** ask the tool "did my call work?" instead of reporting unknown.
 
 ## Performance numbers
 
-**Not measured, so I claim no numbers.** I used the time for correctness.
+**Calls per second and added time (feature 13): not measured, so I claim no numbers.** I used the time for correctness.
+
+**Checking an audit log of 1,000,000 records,** measured once on my laptop, with the gateway's own check code and Postgres in Docker:
+
+| Check | Time |
+|---|---|
+| Full: every record | 7.2 s |
+| Fast: nothing new | 0.002 s |
+| Fast: 1,000 new records | 0.009 s |
+
+Repeat it with `docker compose run --rm --build tests python scripts/audit_benchmark.py 1000000`.
+
+For feature 13:
 
 - **What I expect to slow down first:** every call locks the same audit log row for a moment, so audit writes happen one at a time.
 - **How I would measure it:** 200 calls a second for 5 minutes against `echo`. That needs at least 1,200 agent and tool pairs, because of the limit of 10 calls a minute. Then compare the total time with the tool's own time.

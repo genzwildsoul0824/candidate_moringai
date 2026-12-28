@@ -94,5 +94,6 @@ All URLs in a call are checked at the same time, and a new test covers it.
 - **Block "ignore previous instructions" in tool output.** The AI wanted to return it with a warning. I disagreed, because it is a harmful prompt on purpose. It is now blocked by default.
 - **A simple filter now, a strong one in production.** I asked about dedicated detection libraries. We chose our own patterns for this session and noted what they miss.
 - **A separate token for each approver.** The AI's first version let everyone approve with one shared admin token and a typed name, and it advised leaving that for production. I asked to fix it now, so the audit log shows who really approved.
+- **Check the audit log automatically.** The AI only described this as something for production. I asked to build it: a fast check every minute and a full one every day.
 
-The AI proposed these, and I agreed after discussing each one: admin-only tool registration, a required idempotency key, no re-run after a crash, a sliding window for the rate limit, a 409 for the same key with different input, an immediate 503 when a tool is full, and the design of tool credentials.
+The AI proposed these, and I agreed after discussing each one: admin-only tool registration, a required idempotency key, no re-run after a crash, a sliding window for the rate limit, a 409 for the same key with different input, an immediate 503 when a tool is full, the design of tool credentials, and the signed checkpoint for fast audit checks.

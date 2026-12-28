@@ -23,11 +23,13 @@ def six_records(register, call, verify):
     register("echo")
     for n in range(6):
         assert call("echo", {"n": n}).status_code == 200
-    assert verify() == {"status": "ok", "records": 6}
+    assert verify() == {"status": "ok", "records": 6, "checked": 6,
+                         "mode": "full"}
 
 
 def test_new_log_is_ok(verify):
-    assert verify() == {"status": "ok", "records": 0}
+    assert verify() == {"status": "ok", "records": 0, "checked": 0,
+                         "mode": "full"}
 
 
 def test_record_says_who_what_and_how_it_ended(sql, register, call):
@@ -131,7 +133,8 @@ def test_50_writers_at_once_never_fork_the_chain(sql, register, verify):
                 for n in range(50)))
 
     assert {r.status_code for r in asyncio.run(burst())} == {200}
-    assert verify() == {"status": "ok", "records": 50}
+    assert verify() == {"status": "ok", "records": 50, "checked": 50,
+                         "mode": "full"}
     with pytest.raises(asyncpg.UniqueViolationError):  # the database refuses a fork as well
         sql("UPDATE audit_log SET prev_hash = (SELECT prev_hash FROM audit_log WHERE seq = 5) "
             "WHERE seq = 6")

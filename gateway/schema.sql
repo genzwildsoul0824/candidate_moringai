@@ -99,3 +99,21 @@ CREATE TABLE IF NOT EXISTS tool_credentials (
     secret_encrypted bytea NOT NULL,
     created_at       timestamptz NOT NULL DEFAULT now()
 );
+
+CREATE INDEX IF NOT EXISTS audit_by_agent ON audit_log (agent_id, seq);
+CREATE INDEX IF NOT EXISTS audit_by_tool ON audit_log (tool, seq);
+
+-- Exactly one row: the last record that a check found intact, signed.
+CREATE TABLE IF NOT EXISTS audit_checkpoint (
+    only_row boolean PRIMARY KEY DEFAULT true CHECK (only_row),
+    seq      bigint NOT NULL,
+    hash     text NOT NULL,
+    mac      text NOT NULL
+);
+
+-- The latest automatic check of each kind: full or fast.
+CREATE TABLE IF NOT EXISTS audit_checks (
+    mode       text PRIMARY KEY,
+    checked_at timestamptz NOT NULL,
+    report     json NOT NULL
+);

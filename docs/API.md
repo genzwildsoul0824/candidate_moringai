@@ -31,7 +31,9 @@ Base URL: `http://localhost:8000`. Start everything with `docker compose up --bu
 | `GET /approvals` | Approver | Lists the calls that wait for approval |
 | `POST /approvals/{call_id}/approve` | Approver | Approves a call, which then runs (202) |
 | `POST /approvals/{call_id}/reject` | Approver | Rejects a call (200) |
-| `GET /audit/verify` | Anyone | Checks the audit chain |
+| `GET /audit` | Admin | Reads the audit log, page by page |
+| `GET /audit/verify` | Anyone | Checks the audit chain. `?mode=fast` reads only new records |
+| `GET /audit/status` | Anyone | The latest automatic checks |
 
 ### Register a tool
 
@@ -234,13 +236,32 @@ curl http://localhost:8000/audit/verify
 Always a 200. `status` says whether the log is intact:
 
 ```json
-{"status": "ok", "records": 128}
-{"status": "broken", "broken_seq": 42, "problem": "edited", "message": "Record 42 was edited"}
+{"status": "ok", "records": 128, "checked": 128, "mode": "full"}
+{"status": "broken", "broken_seq": 42, "problem": "edited", "message": "Record 42 was edited", "mode": "full"}
 ```
 
 - `problem` is `edited`, `missing` (deleted, including the newest records) or `head_changed` (the signed end of the log was changed; `broken_seq` is null).
 - Only the first problem is reported.
-- The records are in the table `audit_log`: `docker compose exec db psql -U gateway -c "SELECT seq, agent_id, tool, outcome, detail FROM audit_log ORDER BY seq DESC LIMIT 5"`
+- `/audit/verify` reads every record. `/audit/verify?mode=fast` starts at the last signed checkpoint, so it reads only newer records, but **misses changes made before the checkpoint**. Every successful check moves the checkpoint.
+- The gateway also checks by itself: fast every `AUDIT_FAST_INTERVAL_S` (default 60), full every `AUDIT_FULL_INTERVAL_S` (default 86400, one day). `GET /audit/status` shows the latest of each, and a problem is written to the log as an error.
+
+**Read the records:**
+
+```sh
+curl 'http://localhost:8000/audit?agent_id=agent-1&tool=echo&limit=2' -H 'X-Admin-Token: dev-admin-token'
+```
+
+```json
+{"records": [{"seq": 1, "agent_id": "agent-1", "...": "..."}, {"seq": 4, "...": "..."}], "next_after": 4, "has_more": true}
+```
+
+- Oldest first. For the next page, send the same filters with `after=<next_after>`, until `has_more` is false.
+- Filters, all optional: `agent_id`, `tool`, `from` (included) and `to` (not included). Times need a time zone, for example `2026-12-28T10:00:00Z`, and are compared with `finished_at`.
+- `limit` is 1-500, default 50.
+- To edit or delete a record for a test: `docker compose exec db psql -U gateway -c "UPDATE audit_log SET agent_id = 'x' WHERE seq = 3"`
+
+**What is recorded:**
+
 - Every finished call has one record, and so does every rejection by a check on the call itself. Repeats of a key add none, because it is the same call. Malformed requests (400) and missing identity (401) only appear in the logs.
 - Emails and phone numbers are masked before they are stored.
 
@@ -286,3 +307,4 @@ Stub tools run at `http://localhost:9000`.
 - Human approval is live. Registering a tool now needs `risk_level`, and `delete-record` waits for approval.
 - Each approver now has their own token. Approvals moved from `/admin/calls/...` to `/approvals/...`, and `X-Approver-ID` is gone.
 - Tool credentials are live.
+- `GET /audit`, `GET /audit/status` and fast verification are live. `/audit/verify` now also returns `checked` and `mode`.

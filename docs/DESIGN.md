@@ -11,6 +11,8 @@ Stack: Python 3.12, FastAPI, asyncpg with plain SQL, Postgres. No ORM and no Red
 - `audit_log`: seq (PK), call_id, agent_id, tool, masked input, outcome, detail, approver, masked output, attempts, filter actions, timestamps, prev_hash (UNIQUE), hash
 - `approvers`: name (PK), token_hash (UNIQUE)
 - `audit_head`: a single row with the last seq, its hash, and an HMAC of both
+- `audit_checkpoint`: a single row, like the head: the last record that a check found intact
+- `audit_checks`: mode (PK), checked_at, report. The latest automatic checks
 
 ## 2. Rate limit
 
@@ -106,15 +108,22 @@ Steps 5-7 are one transaction, so a rejection leaves no half-admitted call.
 - If it cannot be decrypted, the call fails and the tool is not called.
 - Known limits: a tool can return the key in a changed form, such as reversed. Old versions stay in the database, encrypted.
 
+**Built: 12, audit log at scale**
+
+- **Pages** start after the last seq the reader saw, not after a row count, so new records cannot move them. A seq is given out under the head lock, which is held until commit, so a lower number never appears after a higher one.
+- **Fast check:** starts at a signed checkpoint and reads only newer records. With 1,000,000 records: 7.2 s for a full check, 0.002 s for a fast one.
+- The checkpoint is signed differently from the head, so a copied head signature is refused. If the checkpoint or its record is not genuine, the fast check starts from the beginning.
+- **Known limit:** the fast check misses changes before the checkpoint. So the gateway runs a fast check every minute and a full one every 24 hours. The times are stored, so a restart does not reset them.
+- The daily check runs 24 hours after the last one, not at a fixed hour of the night.
+
 Not built. This is how the others would fit:
 
 - Background calls: the same `calls` table plus a worker. A `webhook_deliveries` table holds a fixed delivery ID, attempts and next_attempt_at.
-- Audit at scale: page by seq; verify from a signed checkpoint, with a periodic full check.
 - Performance: the audit head lock is the likely first bottleneck.
 
 ## 9. Not building
 
-- Cut on purpose: 9 (background calls), 12 (paging and fast verification) and 13 (performance). They depend on the core being right.
+- Cut on purpose: 9 (background calls) and 13 (performance). They depend on the core being right.
 - No real authentication, UI or multiple gateway instances.
 
 ## Changes during the day
@@ -142,9 +151,9 @@ Run all tests with `docker compose run --rm --build tests`. The check numbers ar
 | 8 | Safety filters | 12 | `tests/test_filters.py` | 12, 13, 14, 15 |
 | 10 | Human approval | 5 | `tests/test_approvals.py` | 18 |
 | 11 | Tool credentials | 5 | `tests/test_credentials.py` | 19 |
-| | **Total** | **82** | | |
+| 12 | Audit log at scale | 5 | `tests/test_audit_scale.py`, `tests/test_audit.py` | 20, 21 |
+| | **Total** | **87** | | |
 
-- Part of feature 12 also works: deleting the newest records is caught (check 20, in `tests/test_audit.py`).
 - Check 3 runs with the circuit breaker set very high, because a tool that fails 30% of the time can open it by chance.
 - To be sure the tests can fail, I removed the rate limit lock, the audit lock, the concurrency lock and the `retry_safe` rule, one at a time. Each time, the matching tests failed.
-- Not tested: checks 16, 17, 21 and 22, which belong to features that are not built.
+- Not tested: checks 16, 17 and 22, which belong to features that are not built.
