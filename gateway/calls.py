@@ -14,6 +14,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from gateway import audit
 from gateway.auth import AgentId
+from gateway.concurrency import acquire_slot
 from gateway.errors import ApiError, AsciiJSONResponse, error_response
 from gateway.execution import run_call
 from gateway.filters import Blocked, apply_filters
@@ -59,7 +60,7 @@ async def admit(db, agent_id: str, key: str, tool: str, input_hash: str, masked_
                 actions: list, limit: int) -> tuple[asyncpg.Record, bool]:
     """Returns (call, is_new). Only the request that gets is_new=True may run the tool.
 
-    A 429 rolls everything back, so the agent can use the same key again later.
+    A 429 or 503 rolls everything back, so the agent can use the same key again later.
     """
     # Repeats of a known key skip the lock and the rate limit.
     if existing := await find_by_key(db, agent_id, key):
@@ -81,6 +82,7 @@ async def admit(db, agent_id: str, key: str, tool: str, input_hash: str, masked_
             # Same key sent for two tools at once: they use different locks, but the
             # unique constraint still lets only one in.
             return await find_by_key(conn, agent_id, key), False
+        await acquire_slot(conn, tool, call["id"])
         return call, True
 
 

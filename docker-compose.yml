@@ -3,8 +3,8 @@
 services:
   db:
     image: postgres:16-alpine
-    # The parallel tests run 8 gateways, each with its own connection pool.
-    command: postgres -c max_connections=300
+    # The parallel tests run 14 gateways, each with its own connection pool.
+    command: postgres -c max_connections=500
     environment:
       POSTGRES_USER: gateway
       POSTGRES_PASSWORD: gateway
@@ -32,6 +32,8 @@ services:
       MAX_ATTEMPTS: ${MAX_ATTEMPTS:-3}
       RETRY_BASE_MS: ${RETRY_BASE_MS:-200}
       RATE_LIMIT_PER_MINUTE: ${RATE_LIMIT_PER_MINUTE:-10}
+      BREAKER_FAILURES: ${BREAKER_FAILURES:-5}
+      BREAKER_COOLDOWN_MS: ${BREAKER_COOLDOWN_MS:-10000}
       LOG_LEVEL: ${LOG_LEVEL:-INFO}
     ports: ["127.0.0.1:8000:8000"]
     depends_on:
@@ -42,7 +44,7 @@ services:
   tests:
     build: .
     profiles: [test]
-    command: pytest -q -n 8 tests
+    command: pytest -q -n 14 tests
     environment:
       ADMIN_DATABASE_URL: postgresql://gateway:gateway@db:5432/gateway
     depends_on:

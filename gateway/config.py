@@ -30,6 +30,8 @@ class Settings:
     rate_limit_per_minute: int
     duplicate_wait_ms: int
     instance_wait_ms: int
+    breaker_failures: int
+    breaker_cooldown_ms: int
     max_body_bytes: int
     max_json_depth: int
     max_output_bytes: int
@@ -49,6 +51,8 @@ def load_settings() -> Settings:
         rate_limit_per_minute=_positive_int("RATE_LIMIT_PER_MINUTE", 10),
         duplicate_wait_ms=_positive_int("DUPLICATE_WAIT_MS", 60_000),
         instance_wait_ms=_positive_int("INSTANCE_WAIT_MS", 30_000),
+        breaker_failures=_positive_int("BREAKER_FAILURES", 5),
+        breaker_cooldown_ms=_positive_int("BREAKER_COOLDOWN_MS", 10_000),
         max_body_bytes=_positive_int("MAX_BODY_BYTES", 256_000),
         max_json_depth=_positive_int("MAX_JSON_DEPTH", 20),
         max_output_bytes=_positive_int("MAX_OUTPUT_BYTES", 1_000_000),

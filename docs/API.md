@@ -2,8 +2,6 @@
 
 Base URL: `http://localhost:8000`. Start everything with `docker compose up --build`.
 
-**Status:** rows marked _planned_ are the agreed design and are not live yet. The changelog says when each one lands.
-
 ## Gateway API
 
 ### Headers
@@ -44,7 +42,7 @@ curl -X PUT http://localhost:8000/admin/tools/lookup \
 | `output_schema` | No | JSON Schema the tool's answer must match. Without it, any shape is accepted |
 | `filters` | No | Changes a filter's mode for this tool, for example `{"injection": "flag"}`. See Safety filters |
 | `default_allowed` | No, default false | Every agent may use the tool, unless the admin blocks that agent |
-| `max_concurrency` | No, default 5 | Most calls in flight at once (_enforcement planned_) |
+| `max_concurrency` | No, default 5 | Most calls in flight at once |
 | `timeout_ms` | No, default `TOOL_TIMEOUT_MS` | Time limit for one attempt |
 
 These tools are registered at startup: `echo`, `slow`, `flaky`, `people`, `hostile`, `delete-record`. See `seed/tools.json`.
@@ -87,7 +85,7 @@ curl -X POST http://localhost:8000/calls \
 - `status` is `pending`, `running`, `succeeded` or `failed`.
 - **Same key again:** the same status code and body, plus the header `Idempotent-Replayed: true`. The tool does not run again. In errors, only `request_id` differs. If the first call is still running, the request waits for it, up to `DUPLICATE_WAIT_MS` (default 60 s), then answers 202 with the current state.
 - **Same key, different tool or input:** 409.
-- A call rejected before it starts (4xx) does not use up its key.
+- A call rejected before it starts (4xx or 503) does not use up its key.
 
 ### Retries
 
@@ -102,7 +100,7 @@ curl -X POST http://localhost:8000/calls \
  "attempts": 1, "outcome_unknown": true, "filter_actions": []}
 ```
 
-- `reason` is `timeout`, `connection_failed`, `connection_dropped`, `tool_error`, `tool_rejected`, `bad_response`, `output_blocked`, `gateway_crashed` or `internal_error`.
+- `reason` is `timeout`, `connection_failed`, `connection_dropped`, `tool_error`, `tool_rejected`, `bad_response`, `output_blocked`, `tool_busy`, `circuit_open`, `gateway_crashed` or `internal_error`.
 - `outcome_unknown: true` means the tool may have done the work. Check the tool's own system, then use a **new** key to try again.
 
 ### Look up a call
@@ -137,11 +135,21 @@ Every error has the same shape. `call_id` is added once a call has started.
 | Agent may not use the tool | 403 | `tool_not_allowed` |
 | Rate limit reached | 429 | `rate_limited`, with `Retry-After` |
 | Same key, different input | 409 | `idempotency_key_reused` |
-| Tool at capacity | 503 | `tool_busy`, with `Retry-After` (_planned_) |
-| Circuit open | 503 | `circuit_open`, with `Retry-After` (_planned_) |
+| Tool at capacity | 503 | `tool_busy`, with `Retry-After` |
+| Circuit open | 503 | `circuit_open`, with `Retry-After` |
 | Blocked by an input filter | 422 | `blocked_by_filter` |
 | Body too large or too deep | 413 | `body_too_large` |
 | Tool ran, but its output was blocked | 502 | `output_blocked` |
+
+### Concurrency cap and circuit breaker
+
+- **Cap:** at most `max_concurrency` calls to a tool at once. An extra call gets a 503 `tool_busy` straight away.
+- **Breaker:** after `BREAKER_FAILURES` (default 5) failed attempts in a row, calls get a 503 `circuit_open` for `BREAKER_COOLDOWN_MS` (default 10 s). Then one call may test the tool. If it works, the circuit closes; if not, the cooldown starts again.
+- Only 5xx, timeouts and connection errors count as failures.
+- These 503s use neither the idempotency key nor the rate limit, so the agent can send the same call again later.
+- Retries follow both rules. A try that finds the tool full is used up. If the circuit opens, the call ends with a 502 and reason `circuit_open`.
+- `attempts` counts only requests that were sent to the tool.
+- To test the retries of `flaky` without the breaker, start with `BREAKER_FAILURES=1000 docker compose up`.
 
 ### Safety filters
 
@@ -222,3 +230,4 @@ Stub tools run at `http://localhost:9000`.
 - Step 5: idempotency, retries and call lookup are live. `Idempotency-Key` is required.
 - Step 7: crash recovery, the audit log and `/audit/verify` are live.
 - Step 8: safety filters are live. Responses now include `filter_actions`.
+- Step 9: the concurrency cap and circuit breaker are live.

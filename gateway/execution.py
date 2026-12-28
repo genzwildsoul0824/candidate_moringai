@@ -15,6 +15,8 @@ import asyncpg
 import httpx
 
 from gateway import audit
+from gateway.concurrency import acquire_slot, record_result
+from gateway.errors import ApiError
 from gateway.filters import Blocked, apply_filters
 from gateway.limits import too_deep
 from gateway.logs import log, request_id_var
@@ -94,17 +96,23 @@ def backoff_seconds(failed_attempts: int, base_ms: int) -> float:
 
 
 async def finish(state, call_id, outcome: str, result=None, error=None,
-                 outcome_unknown=False, filter_actions=None) -> asyncpg.Record:
-    """Saves the final state and its audit record together: both are kept, or neither."""
+                 outcome_unknown=False, filter_actions=None,
+                 tool_ok: bool | None = None) -> asyncpg.Record:
+    """Saves the final state, frees the slot and writes the audit record: all, or nothing.
+
+    tool_ok tells the circuit breaker whether the tool is working. None: we cannot say.
+    """
     async with state.db.acquire() as conn, conn.transaction():
         call = await conn.fetchrow(
             """UPDATE calls SET state = $2, result = $3, error = $4, outcome_unknown = $5,
                                 filter_actions = coalesce($6, filter_actions),
+                                holds_slot = false,
                                 finished_at = clock_timestamp()
                WHERE id = $1 AND state IN ('pending', 'running') RETURNING *""",
             call_id, outcome, result, error, outcome_unknown, filter_actions)
         if call is None:  # already final: never change it, never audit it twice
             return await conn.fetchrow("SELECT * FROM calls WHERE id = $1", call_id)
+        await record_result(conn, call["tool"], call["id"], tool_ok, state.settings)
         await audit.append(
             conn, state.settings.audit_hmac_key, call_id=call["id"], agent_id=call["agent_id"],
             tool=call["tool"], input=call["input"], outcome=outcome,
@@ -132,16 +140,29 @@ async def _run_attempts(state, call_id: str, tool: asyncpg.Record, data: dict,
     settings, db = state.settings, state.db
     timeout_ms = tool["timeout_ms"] or settings.tool_timeout_ms
     outcome_unknown = False
+    sent = 0  # attempts that really went to the tool
+    error = None
 
     for number in range(1, settings.max_attempts + 1):
+        if number > 1:
+            await asyncio.sleep(backoff_seconds(number - 1, settings.retry_base_ms))
+            try:
+                async with db.acquire() as conn, conn.transaction():
+                    await acquire_slot(conn, tool["name"], call_id)
+            except ApiError as refused:
+                error = {"reason": refused.code, "tool_status": None}
+                if refused.code == "circuit_open":
+                    break
+                continue  # the tool is full: this try is used up
+        sent += 1
         # Saved before the tool is contacted, so a crash never hides a possible run.
         await db.execute("UPDATE calls SET state = 'running', attempts = $2 WHERE id = $1",
-                         call_id, number)
+                         call_id, sent)
         started = time.perf_counter()
         attempt = await attempt_call(state.http, tool["url"], call_id, data, timeout_ms,
                                      settings)
         log.info("tool attempt", extra={"fields": {
-            "call_id": call_id, "tool": tool["name"], "attempt": number,
+            "call_id": call_id, "tool": tool["name"], "attempt": sent,
             "outcome": "ok" if attempt.ok else attempt.reason,
             "tool_status": attempt.tool_status,
             "tool_ms": round((time.perf_counter() - started) * 1000, 1),
@@ -152,26 +173,31 @@ async def _run_attempts(state, call_id: str, tool: asyncpg.Record, data: dict,
             except Blocked as blocked:
                 return await _block_output(state, call_id, attempt, actions + blocked.actions)
             return await finish(state, call_id, "succeeded", result=result,
-                                filter_actions=actions + more)
+                                filter_actions=actions + more, tool_ok=True)
         if attempt.blocked:
             return await _block_output(state, call_id, attempt, actions + [attempt.blocked])
 
         outcome_unknown = outcome_unknown or attempt.may_have_run
+        error = {"reason": attempt.reason, "tool_status": attempt.tool_status}
         # A request that never left is always safe to repeat. Otherwise the tool decides.
         may_retry = attempt.transient and (not attempt.sent or tool["retry_safe"])
         if not may_retry or number == settings.max_attempts:
-            break
-        await db.execute("UPDATE calls SET state = 'pending', outcome_unknown = $2 WHERE id = $1",
-                         call_id, outcome_unknown)
-        await asyncio.sleep(backoff_seconds(number, settings.retry_base_ms))
+            # A 4xx or an unreadable answer still shows that the tool is up.
+            return await finish(state, call_id, "failed", error=error,
+                                outcome_unknown=outcome_unknown, tool_ok=not attempt.transient)
+        # Give up the slot during backoff, so waiting calls do not fill the tool's cap.
+        async with db.acquire() as conn, conn.transaction():
+            await conn.execute(
+                """UPDATE calls SET state = 'pending', holds_slot = false, outcome_unknown = $2
+                   WHERE id = $1""", call_id, outcome_unknown)
+            await record_result(conn, tool["name"], call_id, False, settings)
 
-    return await finish(
-        state, call_id, "failed", outcome_unknown=outcome_unknown,
-        error={"reason": attempt.reason, "tool_status": attempt.tool_status})
+    # Ended while waiting to retry: the circuit is open, or the tool stayed full.
+    return await finish(state, call_id, "failed", error=error, outcome_unknown=outcome_unknown)
 
 
 async def _block_output(state, call_id: str, attempt: Attempt, actions: list) -> asyncpg.Record:
     """The tool did its work, so this is final: no retry, and the outcome is not unknown."""
     return await finish(
-        state, call_id, "failed", filter_actions=actions,
+        state, call_id, "failed", filter_actions=actions, tool_ok=True,
         error={"reason": "output_blocked", "tool_status": attempt.tool_status})

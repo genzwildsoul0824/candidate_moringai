@@ -48,8 +48,10 @@ def test_a_retry_can_succeed(stubs, register, call):
     assert response.json()["attempts"] == 2 and response.json()["outcome_unknown"] is False
 
 
-def test_many_calls_to_the_30_percent_tool_all_finish(stubs, sql, register):
-    """Check 3."""
+def test_many_calls_to_the_30_percent_tool_all_finish(gateway, stubs, sql, register):
+    """Check 3. The breaker is out of the way: 5 failures in a row can happen by chance."""
+    gateway.kill()
+    gateway.start(BREAKER_FAILURES="1000")
     register("flaky", max_concurrency=100)
 
     async def run():

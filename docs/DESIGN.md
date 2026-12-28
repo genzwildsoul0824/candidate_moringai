@@ -4,7 +4,7 @@ Stack: Python 3.12, FastAPI, asyncpg with plain SQL, Postgres. No ORM and no Red
 
 ## 1. Data model
 
-- `tools`: name (PK), url, input_schema, output_schema, filters (JSON config), max_concurrency, timeout_ms, retry_safe (required), default_allowed, risk_level, breaker_state, breaker_failures, breaker_opened_at, probe_call_id
+- `tools`: name (PK), url, input_schema, output_schema, filters (JSON config), max_concurrency, timeout_ms, retry_safe (required), default_allowed, risk_level, breaker_failures, breaker_open_until, probe_call_id
 - `permissions`: (agent_id, tool) PK, allowed. A rule overrides the tool's `default_allowed`; with neither, the answer is 403. Set through an admin endpoint.
 - `calls`: id (PK), agent_id, tool, idempotency_key, input_hash, masked input, state, attempts, masked result, error, outcome_unknown, holds_slot, admitted_at, finished_at. **UNIQUE (agent_id, idempotency_key)**
 - `audit_log`: seq (PK), call_id, agent_id, tool, event, masked input, outcome, attempts, filter actions, timestamps, prev_hash (UNIQUE), hash
@@ -52,6 +52,7 @@ Stack: Python 3.12, FastAPI, asyncpg with plain SQL, Postgres. No ORM and no Red
 - Breaker: opens after 5 failed attempts in a row, cools down for 10 s, then lets one probe through. Success closes it; failure reopens it. A tool 4xx does not count as a failure.
 - A retry gives up its slot during backoff, then must get a slot and pass the breaker again. If the tool is full at that moment, it counts as a failed attempt.
 - After a crash, startup recovery clears slots and any unfinished probe.
+- Known limits: a tool that keeps working after we time out no longer holds a slot, so it can briefly do more than its cap. Under many parallel calls, a tool that fails 30% of the time can reach 5 failures in a row by chance and open the circuit.
 
 ## 6. Safety filters
 

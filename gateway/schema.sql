@@ -8,6 +8,10 @@ CREATE TABLE IF NOT EXISTS tools (
     default_allowed boolean NOT NULL,  -- every agent may use it, unless a rule says otherwise
     max_concurrency integer NOT NULL CHECK (max_concurrency > 0),
     timeout_ms      integer CHECK (timeout_ms > 0),  -- NULL: use TOOL_TIMEOUT_MS
+    -- Circuit breaker, see concurrency.py
+    breaker_failures   integer NOT NULL DEFAULT 0,
+    breaker_open_until timestamptz,
+    probe_call_id      uuid,
     created_at      timestamptz NOT NULL DEFAULT now(),
     updated_at      timestamptz NOT NULL DEFAULT now()
 );
@@ -35,11 +39,13 @@ CREATE TABLE IF NOT EXISTS calls (
     error           json,
     filter_actions  json NOT NULL DEFAULT '[]',
     outcome_unknown boolean NOT NULL DEFAULT false,
+    holds_slot      boolean NOT NULL DEFAULT false,  -- counts towards the tool's cap
     admitted_at     timestamptz NOT NULL,
     finished_at     timestamptz,
     UNIQUE (agent_id, idempotency_key)  -- one key, one run
 );
 CREATE INDEX IF NOT EXISTS calls_rate_limit ON calls (agent_id, tool, admitted_at);
+CREATE INDEX IF NOT EXISTS calls_slots ON calls (tool) WHERE holds_slot;
 CREATE INDEX IF NOT EXISTS calls_unfinished ON calls (admitted_at)
     WHERE state IN ('pending', 'running');
 
