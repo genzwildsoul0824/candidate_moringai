@@ -146,7 +146,8 @@ def test_filter_can_be_set_to_flag_or_off_for_one_tool(stubs, sql, register, cal
                                       {"personal_data": "flag"}])
 def test_bad_filter_settings_are_refused(api, settings):
     response = api.put("/admin/tools/echo", headers=ADMIN, json={
-        "url": "http://example.com", "input_schema": {}, "retry_safe": True, "filters": settings})
+        "url": "http://example.com", "input_schema": {}, "retry_safe": True, "risk_level": "read",
+        "filters": settings})
     assert response.status_code == 400
 
 

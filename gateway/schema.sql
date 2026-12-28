@@ -5,6 +5,7 @@ CREATE TABLE IF NOT EXISTS tools (
     output_schema   jsonb,                       -- NULL: any shape is accepted
     filters         jsonb NOT NULL DEFAULT '{}', -- filter name -> mode, where not the default
     retry_safe      boolean NOT NULL,
+    risk_level      text NOT NULL CHECK (risk_level IN ('read', 'write', 'destructive')),
     default_allowed boolean NOT NULL,  -- every agent may use it, unless a rule says otherwise
     max_concurrency integer NOT NULL CHECK (max_concurrency > 0),
     timeout_ms      integer CHECK (timeout_ms > 0),  -- NULL: use TOOL_TIMEOUT_MS
@@ -33,19 +34,24 @@ CREATE TABLE IF NOT EXISTS calls (
     input           text NOT NULL,  -- masked JSON, for the audit record
     tool            text NOT NULL REFERENCES tools (name),
     state           text NOT NULL DEFAULT 'pending'
-                    CHECK (state IN ('pending', 'running', 'succeeded', 'failed')),
+                    CHECK (state IN ('pending_approval', 'pending', 'running',
+                                     'succeeded', 'failed', 'rejected')),
     attempts        integer NOT NULL DEFAULT 0,
     result          json,  -- json, not jsonb: keeps the tool's answer exactly, even \u0000
     error           json,
     filter_actions  json NOT NULL DEFAULT '[]',
     outcome_unknown boolean NOT NULL DEFAULT false,
     holds_slot      boolean NOT NULL DEFAULT false,  -- counts towards the tool's cap
+    pending_input   text,  -- the real input, kept only while a person decides
+    approval_expires_at timestamptz,
     admitted_at     timestamptz NOT NULL,
     finished_at     timestamptz,
     UNIQUE (agent_id, idempotency_key)  -- one key, one run
 );
 CREATE INDEX IF NOT EXISTS calls_rate_limit ON calls (agent_id, tool, admitted_at);
 CREATE INDEX IF NOT EXISTS calls_slots ON calls (tool) WHERE holds_slot;
+CREATE INDEX IF NOT EXISTS calls_waiting ON calls (approval_expires_at)
+    WHERE state = 'pending_approval';
 CREATE INDEX IF NOT EXISTS calls_unfinished ON calls (admitted_at)
     WHERE state IN ('pending', 'running');
 
@@ -57,8 +63,9 @@ CREATE TABLE IF NOT EXISTS audit_log (
     agent_id    text NOT NULL,
     tool        text NOT NULL,
     input       text NOT NULL, -- masked
-    outcome     text NOT NULL, -- succeeded | failed | rejected
+    outcome     text NOT NULL, -- succeeded | failed | rejected | approved | approval_refused
     detail      text,          -- why it failed or was rejected
+    approver    text,          -- the person who approved or rejected the call
     output      text,          -- masked
     filters     text NOT NULL, -- JSON list: what each filter blocked, flagged or masked
     attempts    integer NOT NULL,

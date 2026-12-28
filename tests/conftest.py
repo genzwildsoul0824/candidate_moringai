@@ -110,7 +110,7 @@ def register(api):
     """Registers a stub tool: register("echo") or register("slow", timeout_ms=300)."""
     def _register(name, stub=None, **settings):
         spec = {"url": f"{STUBS_URL}/{stub or name}", "input_schema": {"type": "object"},
-                "retry_safe": True, "default_allowed": True, **settings}
+                "retry_safe": True, "risk_level": "read", "default_allowed": True, **settings}
         spec = {k: v for k, v in spec.items() if v is not None}  # None: leave it out
         response = api.put(f"/admin/tools/{name}", json=spec, headers=ADMIN)
         assert response.status_code in (200, 201), response.text

@@ -4,10 +4,10 @@ Stack: Python 3.12, FastAPI, asyncpg with plain SQL, Postgres. No ORM and no Red
 
 ## 1. Data model
 
-- `tools`: name (PK), url, input_schema, output_schema, filters (JSON config), max_concurrency, timeout_ms, retry_safe (required), default_allowed, breaker_failures, breaker_open_until, probe_call_id
+- `tools`: name (PK), url, input_schema, output_schema, filters (JSON config), max_concurrency, timeout_ms, retry_safe (required), risk_level (required), default_allowed, breaker_failures, breaker_open_until, probe_call_id
 - `permissions`: (agent_id, tool) PK, allowed. A rule overrides the tool's `default_allowed`; with neither, the answer is 403. Set through an admin endpoint.
-- `calls`: id (PK), agent_id, tool, idempotency_key, input_hash, masked input, state, attempts, result, error, filter actions, outcome_unknown, holds_slot, admitted_at, finished_at. **UNIQUE (agent_id, idempotency_key)**
-- `audit_log`: seq (PK), call_id, agent_id, tool, masked input, outcome, detail, masked output, attempts, filter actions, timestamps, prev_hash (UNIQUE), hash
+- `calls`: id (PK), agent_id, tool, idempotency_key, input_hash, masked input, state, attempts, result, error, filter actions, outcome_unknown, holds_slot, pending_input, approval_expires_at, admitted_at, finished_at. **UNIQUE (agent_id, idempotency_key)**
+- `audit_log`: seq (PK), call_id, agent_id, tool, masked input, outcome, detail, approver, masked output, attempts, filter actions, timestamps, prev_hash (UNIQUE), hash
 - `audit_head`: a single row with the last seq, its hash, and an HMAC of both
 
 ## 2. Rate limit
@@ -19,7 +19,7 @@ Stack: Python 3.12, FastAPI, asyncpg with plain SQL, Postgres. No ORM and no Red
 
 ## 3. No double runs
 
-- States: `pending -> running -> succeeded | failed`. A call returns to `pending` while it waits to retry, so `running` always means an attempt may have reached the tool.
+- States: `pending -> running -> succeeded | failed`. A destructive call starts as `pending_approval`, then becomes `pending` or `rejected`. A call returns to `pending` while it waits to retry, so `running` always means an attempt may have reached the tool.
 - Every call must carry an idempotency key, chosen by the agent. An optional key would leave a payment unprotected when an agent forgets it.
 - The unique constraint decides who owns a key. The winner runs the tool; a duplicate waits for the final state and returns the same stored result.
 - Same key with different input: 409, because returning the old result would hide an agent bug. We compare a hash of the tool name and the input with its JSON keys sorted. A key belongs to one agent.
@@ -80,16 +80,25 @@ Stack: Python 3.12, FastAPI, asyncpg with plain SQL, Postgres. No ORM and no Red
 5. Idempotency: before the rate limit, so a replay costs no quota
 6. Rate limit
 7. Breaker, then cap
-8. Tool call with retries, output filters, then save and audit
+8. For a destructive tool, wait for a person. The breaker and cap (step 7) are then checked at approval instead, so a waiting call holds no slot
+9. Tool call with retries, output filters, then save and audit
 
 Steps 5-7 are one transaction, so a rejection leaves no half-admitted call.
 
 ## 8. Features 9-13
 
-Not built. This is how they would fit:
+**Built: 10, human approval**
+
+- Approval is a state of the call, not a separate table, so one row lock settles two decisions at once, or a decision and the expiry.
+- Approving needs the admin token and a name. The agent that made the call is refused, and that is audited.
+- Permission, breaker and cap are checked again at approval, because they may have changed since.
+- The audit log and `calls.input` are masked, but the tool needs the real input. It is kept in `pending_input` only until the decision.
+- A waiting call survives a crash. Calls that expire while the gateway is down are rejected after it starts.
+- Known limit: approvers share one admin token, so the name is not proven.
+
+Not built. This is how the others would fit:
 
 - Background calls: the same `calls` table plus a worker. A `webhook_deliveries` table holds a fixed delivery ID, attempts and next_attempt_at.
-- Approvals: a `risk_level` on each tool, a `pending_approval` state, plus an `approvals` table with expiry and decided_by, which must differ from the calling agent.
 - Credentials: a `tool_credentials` table with versioned, encrypted values and the key in the environment. A call keeps the version it started with.
 - Audit at scale: page by seq; verify from a signed checkpoint, with a periodic full check.
 - Performance: the audit head lock is the likely first bottleneck.
@@ -97,7 +106,7 @@ Not built. This is how they would fit:
 ## 9. Not building
 
 - Cut on purpose: 9 (background calls), 12 (paging and fast verification) and 13 (performance). They depend on the core being right.
-- 10 (approvals), then 11 (credentials), only if ahead of schedule. Not built so far.
+- 11 (credentials) is next if there is time. Not built so far.
 - No real authentication, UI or multiple gateway instances.
 
 ## Changes during the day
@@ -105,6 +114,7 @@ Not built. This is how they would fit:
 - **Retries:** first I planned to retry every timeout. Now each tool declares `retry_safe`, because a retried payment could be sent twice.
 - **Default tools:** an agent may use the default tools plus those the admin allowed for it. A tool is only a default if the admin says so, because even a read tool can expose personal data.
 - **Hostile output:** the plan was to flag "ignore previous instructions". It is now blocked by default.
+- **Approvals:** planned as a separate table, built as a state of the call, which is simpler and needs only one lock.
 - **One gateway only:** added a database lock, because crash recovery would close the running calls of a second gateway.
 
 ## What I've proven
@@ -121,9 +131,10 @@ Run all tests with `docker compose run --rm --build tests`. The check numbers ar
 | 6 | Tamper-evident audit log | 10 | `tests/test_audit.py` | 6, 7 |
 | 7 | Concurrency controls | 10 | `tests/test_concurrency.py` | 10, 11 |
 | 8 | Safety filters | 12 | `tests/test_filters.py` | 12, 13, 14, 15 |
-| | **Total** | **72** | | |
+| 10 | Human approval | 5 | `tests/test_approvals.py` | 18 |
+| | **Total** | **77** | | |
 
 - Part of feature 12 also works: deleting the newest records is caught (check 20, in `tests/test_audit.py`).
 - Check 3 runs with the circuit breaker set very high, because a tool that fails 30% of the time can open it by chance.
 - To be sure the tests can fail, I removed the rate limit lock, the audit lock, the concurrency lock and the `retry_safe` rule, one at a time. Each time, the matching tests failed.
-- Not tested: checks 16-19, 21 and 22, which belong to features that are not built.
+- Not tested: checks 16, 17, 19, 21 and 22, which belong to features that are not built.

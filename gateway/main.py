@@ -1,3 +1,4 @@
+import asyncio
 from contextlib import asynccontextmanager
 
 import asyncpg
@@ -5,7 +6,7 @@ import httpx
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 
-from gateway import audit, calls, policy, recovery, registry
+from gateway import approvals, audit, calls, policy, recovery, registry
 from gateway.config import load_settings
 from gateway.db import connect
 from gateway.errors import install_error_handlers
@@ -26,7 +27,7 @@ async def lifespan(app: FastAPI):
     await recovery.recover_calls(app.state)
     if settings.seed_file:
         await registry.load_seed(app.state.db, settings.seed_file)
-    app.state.running = set()  # keeps a reference, or Python may drop a running task
+    app.state.running = set()
     # Our own timeout covers each attempt. trust_env=False ignores proxy variables.
     # Idle connections are dropped quickly, before the tool closes them under us.
     async with httpx.AsyncClient(
@@ -35,7 +36,9 @@ async def lifespan(app: FastAPI):
     ) as client:
         app.state.http = client
         log.info("gateway started")
+        sweeper = asyncio.create_task(approvals.expire_approvals(app.state))
         yield
+        sweeper.cancel()
     await app.state.db.close()
     await instance_lock.close()
 
@@ -49,6 +52,7 @@ app.include_router(registry.router)
 app.include_router(policy.router)
 app.include_router(calls.router)
 app.include_router(audit.router)
+app.include_router(approvals.router)
 
 
 @app.get("/health")

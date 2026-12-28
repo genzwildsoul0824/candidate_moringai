@@ -122,6 +122,14 @@ async def finish(state, call_id, outcome: str, result=None, error=None,
         return call
 
 
+def start_call(state, call: asyncpg.Record, tool: asyncpg.Record, data: dict) -> asyncio.Task:
+    """Runs an admitted call in its own task, so it finishes even if the request goes away."""
+    task = asyncio.create_task(run_call(state, call, tool, data))
+    state.running.add(task)  # Python may drop a task that nothing refers to
+    task.add_done_callback(state.running.discard)
+    return task
+
+
 async def run_call(state, call: asyncpg.Record, tool: asyncpg.Record,
                    data: dict) -> asyncpg.Record:
     """Always leaves the call in a final state, unless the gateway or database goes down."""

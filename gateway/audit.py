@@ -19,7 +19,7 @@ router = APIRouter()
 GENESIS = "0" * 64
 # Every column except the hash itself. Anything left out could be edited unnoticed.
 HASHED = ("seq", "call_id", "request_id", "agent_id", "tool", "input", "outcome", "detail",
-          "output", "filters", "attempts", "started_at", "finished_at", "prev_hash")
+          "approver", "output", "filters", "attempts", "started_at", "finished_at", "prev_hash")
 
 
 def record_hash(record) -> str:
@@ -49,7 +49,7 @@ async def init_audit(db, key: str) -> None:
 
 async def append(conn: asyncpg.Connection, key: str, *, agent_id: str, tool: str, input: str,
                  outcome: str, detail: str | None = None, output: str | None = None,
-                 filters: list | None = None, call_id=None, attempts: int = 0, started_at: datetime) -> None:
+                 approver: str | None = None, filters: list | None = None, call_id=None, attempts: int = 0, started_at: datetime) -> None:
     """Adds one record. Call it inside the transaction that saves what the record describes.
 
     input and output must already be masked JSON text.
@@ -62,7 +62,7 @@ async def append(conn: asyncpg.Connection, key: str, *, agent_id: str, tool: str
     record = {
         "seq": head["seq"] + 1, "call_id": call_id, "request_id": request_id_var.get(),
         "agent_id": agent_id, "tool": tool, "input": input, "outcome": outcome,
-        "detail": detail, "output": output,
+        "detail": detail, "approver": approver, "output": output,
         "filters": json.dumps(filters or []), "attempts": attempts, "started_at": started_at,
         "finished_at": datetime.now(timezone.utc), "prev_hash": head["hash"],
     }
@@ -76,9 +76,9 @@ async def append(conn: asyncpg.Connection, key: str, *, agent_id: str, tool: str
     await conn.execute(
         """WITH added AS (
                INSERT INTO audit_log (seq, call_id, request_id, agent_id, tool, input, outcome,
-                   detail, output, filters, attempts, started_at, finished_at, prev_hash, hash)
-               VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15))
-           UPDATE audit_head SET seq = $1, hash = $15, mac = $16""",
+                   detail, approver, output, filters, attempts, started_at, finished_at, prev_hash, hash)
+               VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16))
+           UPDATE audit_head SET seq = $1, hash = $16, mac = $17""",
         *(record[name] for name in HASHED), new_hash, mac)
 
 

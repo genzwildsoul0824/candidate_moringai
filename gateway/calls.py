@@ -16,13 +16,13 @@ from gateway import audit
 from gateway.auth import AgentId
 from gateway.concurrency import acquire_slot
 from gateway.errors import ApiError, AsciiJSONResponse, error_response
-from gateway.execution import run_call
+from gateway.execution import dump_json, start_call
 from gateway.filters import Blocked, apply_filters
 from gateway.policy import check_permission, check_rate_limit, lock_rate_limit
 from gateway.registry import TOOL_NAME_PATTERN, check_input, get_tool
 
 router = APIRouter()
-FINAL_STATES = ("succeeded", "failed")
+FINAL_STATES = ("succeeded", "failed", "rejected")
 POLL_SECONDS = 0.05
 
 
@@ -57,9 +57,11 @@ async def find_by_key(conn, agent_id: str, key: str) -> asyncpg.Record | None:
 
 
 async def admit(db, agent_id: str, key: str, tool: str, input_hash: str, masked_input: str,
-                actions: list, limit: int) -> tuple[asyncpg.Record, bool]:
+                actions: list, limit: int, approval_input: str | None = None,
+                approval_ttl_ms: int = 0) -> tuple[asyncpg.Record, bool]:
     """Returns (call, is_new). Only the request that gets is_new=True may run the tool.
 
+    With approval_input, the call waits for a person instead of taking a slot.
     A 429 or 503 rolls everything back, so the agent can use the same key again later.
     """
     # Repeats of a known key skip the lock and the rate limit.
@@ -74,28 +76,37 @@ async def admit(db, agent_id: str, key: str, tool: str, input_hash: str, masked_
         await check_rate_limit(conn, agent_id, tool, limit)
         call = await conn.fetchrow(
             """INSERT INTO calls (id, agent_id, idempotency_key, input_hash, input, tool,
-                                  filter_actions, admitted_at)
-               VALUES ($1, $2, $3, $4, $5, $6, $7, clock_timestamp())
+                                  filter_actions, admitted_at, state, pending_input,
+                                  approval_expires_at)
+               VALUES ($1, $2, $3, $4, $5, $6, $7, clock_timestamp(), $8, $9,
+                       clock_timestamp() + make_interval(secs => $10))
                ON CONFLICT (agent_id, idempotency_key) DO NOTHING RETURNING *""",
-            uuid.uuid4(), agent_id, key, input_hash, masked_input, tool, actions)
+            uuid.uuid4(), agent_id, key, input_hash, masked_input, tool, actions,
+            "pending_approval" if approval_input else "pending", approval_input,
+            approval_ttl_ms / 1000 if approval_input else None)
         if call is None:
             # Same key sent for two tools at once: they use different locks, but the
             # unique constraint still lets only one in.
             return await find_by_key(conn, agent_id, key), False
-        await acquire_slot(conn, tool, call["id"])
+        if not approval_input:
+            await acquire_slot(conn, tool, call["id"])
         return call, True
 
 
 async def wait_until_final(db, call: asyncpg.Record, timeout_ms: int) -> asyncpg.Record:
-    """Polls the database rather than memory, so it does not matter who runs the call."""
+    """Polls the database rather than memory, so it does not matter who runs the call.
+
+    A call that waits for a person is returned at once: that can take minutes.
+    """
     deadline = time.monotonic() + timeout_ms / 1000
-    while call["state"] not in FINAL_STATES and time.monotonic() < deadline:
+    while call["state"] not in (*FINAL_STATES, "pending_approval") and time.monotonic() < deadline:
         await asyncio.sleep(POLL_SECONDS)
         call = await db.fetchrow("SELECT * FROM calls WHERE id = $1", call["id"])
     return call
 
 
 def view(call: asyncpg.Record) -> dict:
+    waiting = call["state"] == "pending_approval"
     return {
         "call_id": str(call["id"]),
         "tool": call["tool"],
@@ -105,6 +116,7 @@ def view(call: asyncpg.Record) -> dict:
         "result": call["result"],
         "error": call["error"],
         "filter_actions": call["filter_actions"],
+        **({"approval_expires_at": call["approval_expires_at"].isoformat()} if waiting else {}),
     }
 
 
@@ -113,6 +125,13 @@ def to_response(call: asyncpg.Record, replayed: bool):
     body = view(call)
     if call["state"] == "succeeded":
         return AsciiJSONResponse(body, headers=headers)
+    if call["state"] == "rejected":
+        details = body.pop("error")
+        del body["result"]
+        message = ("Nobody approved this call in time"
+                   if details["reason"] == "approval_expired" else "A person rejected this call")
+        return error_response(403, details["reason"], f"{message}, so the tool did not run",
+                              None, headers, **body)
     if call["state"] == "failed":
         code = "tool_failed"
         message = ("The tool may or may not have done the work: check before trying again"
@@ -141,7 +160,9 @@ async def check_and_admit(state, body: CallRequest, agent_id: str, key: str, inp
         rejection.filter_actions = blocked.actions
         raise rejection from None
     call, is_new = await admit(state.db, agent_id, key, body.tool, input_hash, masked_input, actions,
-                               state.settings.rate_limit_per_minute)
+                               state.settings.rate_limit_per_minute,
+                               dump_json(body.input) if tool["risk_level"] == "destructive"
+                               else None, state.settings.approval_ttl_ms)
     if call["input_hash"] != input_hash:
         raise ApiError(409, "idempotency_key_reused",
                        "This Idempotency-Key was already used with a different tool or input")
@@ -170,11 +191,11 @@ async def create_call(body: CallRequest, request: Request, agent_id: AgentId,
         call = await wait_until_final(state.db, call, state.settings.duplicate_wait_ms)
         return to_response(call, replayed=True)
 
-    # A separate task, shielded: if this request is cancelled, the call still finishes.
-    task = asyncio.create_task(run_call(state, call, tool, body.input))
-    state.running.add(task)
-    task.add_done_callback(state.running.discard)
-    return to_response(await asyncio.shield(task), replayed=False)
+    if call["state"] == "pending_approval":
+        return to_response(call, replayed=False)
+    # Shielded: if this request is cancelled, the call still finishes.
+    return to_response(await asyncio.shield(start_call(state, call, tool, body.input)),
+                       replayed=False)
 
 
 @router.get("/calls/{call_id}")

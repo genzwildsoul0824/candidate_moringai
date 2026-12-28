@@ -14,7 +14,8 @@ CUSTOMER = {
     "required": ["customer_id"],
     "additionalProperties": False,
 }
-SPEC = {"url": f"{STUBS_URL}/echo", "input_schema": CUSTOMER, "retry_safe": True}
+SPEC = {"url": f"{STUBS_URL}/echo", "input_schema": CUSTOMER, "retry_safe": True,
+        "risk_level": "read"}
 
 
 def test_registered_tool_is_listed_without_its_url(api, register):

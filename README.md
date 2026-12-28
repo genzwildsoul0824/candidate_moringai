@@ -1,8 +1,8 @@
 # Agent Tool Gateway
 
-A service that sits between AI agents and the tools they call. It checks every call, makes sure the same call never runs twice, retries when that is safe, and records everything in an audit log that shows tampering.
+A service that sits between AI agents and the tools they call. It checks every call, makes sure the same call never runs twice, retries when that is safe, asks a person before risky actions, and records everything in an audit log that shows tampering.
 
-**Status:** features 1-8 are built and tested (72 points). Features 9-13 are not built, except that `/audit/verify` also catches deleted newest records.
+**Status:** features 1-8 and 10 are built and tested (77 points). Features 9 and 11-13 are not built, except that `/audit/verify` also catches deleted newest records.
 
 - [`docs/API.md`](docs/API.md): endpoints, errors and the tool contract
 - [`docs/DESIGN.md`](docs/DESIGN.md): how it works, why, and which test proves each feature
@@ -39,7 +39,7 @@ If you ran an older version, first run `docker compose down -v`. It deletes the 
 docker compose run --rm --build tests
 ```
 
-- 211 tests, about 30 seconds.
+- 237 tests, about 30 seconds.
 - They use their own databases, gateways and stub tools, so they do not touch the running ones.
 - The gateway and stubs are real processes. The crash tests kill the gateway with SIGKILL during a call.
 
@@ -53,6 +53,7 @@ docker compose run --rm --build tests
 - **Tool full: 503 straight away, no queue.** *Trade-off:* more rejections in short bursts.
 - **Tools are blocked by default,** except the basic tools the admin marks as safe for everyone.
 - **Suspicious input and hostile output are blocked by default.** The admin can choose `flag` for a tool. *Trade-off:* some harmless text is blocked too.
+- **A person approves each destructive call.** Even an agent tricked by hidden text cannot delete anything alone. *Trade-off:* the agent has to wait, and the real input is stored until the decision, because the tool needs it.
 - **Our own simple filters, not a detection library.** Fast and easy to explain. *Trade-off:* reworded attacks get through.
 - **Everything is in Postgres, and only one gateway can run.** Simple, and it survives a crash. *Trade-off:* no second gateway for more load or for backup.
 
@@ -61,7 +62,6 @@ docker compose run --rm --build tests
 I chose to prove the core well instead of building everything halfway.
 
 - **9. Background calls and webhooks:** the largest one, and it needs its own crash tests.
-- **10. Human approval:** next on my list. Until then, a destructive tool is only protected by permissions.
 - **11. Tool credentials:** the stub tools do not need any.
 - **12. Audit log at scale:** no paging, and `/audit/verify` reads the whole log each time.
 - **13. Performance target:** not measured.
@@ -77,7 +77,8 @@ I chose to prove the core well instead of building everything halfway.
 ## What I'd do before production
 
 - **Real authentication.** Today an agent is only a header, so one agent can pretend to be another.
-- **Human approval** for risky tools, and encrypted tool credentials.
+- **A login for each approver.** Today everyone who approves shares one admin token and types their own name.
+- **Encrypted tool credentials,** and encryption for input that waits for approval.
 - **A dedicated model to detect prompt injection.** Permissions and approval stay, because no detector catches everything.
 - **Protect outgoing traffic.** The URL guard checks an address once, but the tool looks it up again later. Tools should run behind a network rule that blocks internal addresses.
 - **Keep a copy of the audit log's signed end outside the database,** so putting back an old copy of the database is noticed too.

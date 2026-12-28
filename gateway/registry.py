@@ -1,6 +1,6 @@
 """Feature 1: registering tools and checking input against their JSON Schema."""
 import json
-from typing import Annotated
+from typing import Annotated, Literal
 from urllib.parse import urlsplit
 
 import asyncpg
@@ -38,6 +38,7 @@ class ToolSpec(BaseModel):
 
     url: str
     input_schema: dict
+    risk_level: Literal["read", "write", "destructive"]  # required, like retry_safe
     retry_safe: StrictBool  # required on purpose: the tool's owner has to decide
     output_schema: dict | None = None
     filters: dict[str, str] = {}
@@ -104,22 +105,24 @@ async def get_tool(db, name: str) -> asyncpg.Record:
 
 _INSERT = """
     INSERT INTO tools (name, url, input_schema, retry_safe, default_allowed,
-                       max_concurrency, timeout_ms, output_schema, filters)
-    VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+                       max_concurrency, timeout_ms, output_schema, filters, risk_level)
+    VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
 """
 _UPSERT = _INSERT + """
     ON CONFLICT (name) DO UPDATE SET
         url = excluded.url, input_schema = excluded.input_schema,
         retry_safe = excluded.retry_safe, default_allowed = excluded.default_allowed,
         max_concurrency = excluded.max_concurrency, timeout_ms = excluded.timeout_ms,
-        output_schema = excluded.output_schema, filters = excluded.filters, updated_at = now()
+        output_schema = excluded.output_schema, filters = excluded.filters,
+        risk_level = excluded.risk_level, updated_at = now()
     RETURNING *, (xmax = 0) AS created
 """
 
 
 def _values(name: str, spec: ToolSpec) -> tuple:
     return (name, spec.url, spec.input_schema, spec.retry_safe,
-            spec.default_allowed, spec.max_concurrency, spec.timeout_ms, spec.output_schema, spec.filters)
+            spec.default_allowed, spec.max_concurrency, spec.timeout_ms, spec.output_schema, spec.filters,
+            spec.risk_level)
 
 
 async def load_seed(db, path: str) -> None:
@@ -139,7 +142,7 @@ async def load_seed(db, path: str) -> None:
 def _public(tool) -> dict:
     """What agents see. The internal URL and the filter settings are left out."""
     return {k: tool[k] for k in
-            ("name", "input_schema", "output_schema", "retry_safe", "max_concurrency", "timeout_ms")}
+            ("name", "input_schema", "output_schema", "risk_level", "retry_safe", "max_concurrency", "timeout_ms")}
 
 
 @router.put("/admin/tools/{name}", dependencies=[Depends(require_admin)])
