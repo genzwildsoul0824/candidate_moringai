@@ -4,10 +4,10 @@ Stack: Python 3.12, FastAPI, asyncpg with plain SQL, Postgres. No ORM and no Red
 
 ## 1. Data model
 
-- `tools`: name (PK), url, input_schema, output_schema, filters (JSON config), max_concurrency, timeout_ms, retry_safe (required), default_allowed, risk_level, breaker_failures, breaker_open_until, probe_call_id
+- `tools`: name (PK), url, input_schema, output_schema, filters (JSON config), max_concurrency, timeout_ms, retry_safe (required), default_allowed, breaker_failures, breaker_open_until, probe_call_id
 - `permissions`: (agent_id, tool) PK, allowed. A rule overrides the tool's `default_allowed`; with neither, the answer is 403. Set through an admin endpoint.
-- `calls`: id (PK), agent_id, tool, idempotency_key, input_hash, masked input, state, attempts, masked result, error, outcome_unknown, holds_slot, admitted_at, finished_at. **UNIQUE (agent_id, idempotency_key)**
-- `audit_log`: seq (PK), call_id, agent_id, tool, event, masked input, outcome, attempts, filter actions, timestamps, prev_hash (UNIQUE), hash
+- `calls`: id (PK), agent_id, tool, idempotency_key, input_hash, masked input, state, attempts, result, error, filter actions, outcome_unknown, holds_slot, admitted_at, finished_at. **UNIQUE (agent_id, idempotency_key)**
+- `audit_log`: seq (PK), call_id, agent_id, tool, masked input, outcome, detail, masked output, attempts, filter actions, timestamps, prev_hash (UNIQUE), hash
 - `audit_head`: a single row with the last seq, its hash, and an HMAC of both
 
 ## 2. Rate limit
@@ -41,9 +41,9 @@ Stack: Python 3.12, FastAPI, asyncpg with plain SQL, Postgres. No ORM and no Red
 - Writers lock the `audit_head` row, append, then update the head. This gives one writer at a time and no forks; UNIQUE prev_hash is a second guard.
 - A call's final state and its audit record commit in the same transaction. Rejected calls are audited too.
 - `/audit/verify` recomputes the chain and reports the first edited or missing record. The head HMAC, keyed from the environment, exposes deletion of the newest records.
-- Personal data: only masked input and output are stored, in both `calls` and `audit_log`. Raw values are never saved.
+- Personal data: emails and phone numbers are masked in the audit log, always. The result in `calls` is masked too, unless the admin turns masking off for that tool.
 - If the head is changed, the gateway keeps working but never signs it again, so the evidence stays.
-- Repeats of a key add no record: it is the same call. 400s and 401s are only logged.
+- Repeats of a key add no record: it is the same call. Malformed requests (400) and missing identity (401) are only in the logs.
 - Known limits: someone with the HMAC key, or who puts back an old signed head with its matching log (or wipes both), is not caught. Catching that needs a copy of the head outside this database.
 
 ## 5. Concurrency
@@ -86,22 +86,44 @@ Steps 5-7 are one transaction, so a rejection leaves no half-admitted call.
 
 ## 8. Features 9-13
 
+Not built. This is how they would fit:
+
 - Background calls: the same `calls` table plus a worker. A `webhook_deliveries` table holds a fixed delivery ID, attempts and next_attempt_at.
-- Approvals: a `pending_approval` state plus an `approvals` table with expiry and decided_by, which must differ from the calling agent.
+- Approvals: a `risk_level` on each tool, a `pending_approval` state, plus an `approvals` table with expiry and decided_by, which must differ from the calling agent.
 - Credentials: a `tool_credentials` table with versioned, encrypted values and the key in the environment. A call keeps the version it started with.
 - Audit at scale: page by seq; verify from a signed checkpoint, with a periodic full check.
 - Performance: the audit head lock is the likely first bottleneck.
 
 ## 9. Not building
 
-- Planned cuts: 9 (background calls), 12 (paging and fast verification) and 13 (performance). They depend on the core being right.
-- 10 (approvals), then 11 (credentials), only if ahead of schedule.
+- Cut on purpose: 9 (background calls), 12 (paging and fast verification) and 13 (performance). They depend on the core being right.
+- 10 (approvals), then 11 (credentials), only if ahead of schedule. Not built so far.
 - No real authentication, UI or multiple gateway instances.
 
 ## Changes during the day
 
-- Permissions: added default tools. An agent may use the default tools plus those the admin allowed for it. A tool is only a default if the admin says so, because even a read tool can expose personal data.
+- **Retries:** first I planned to retry every timeout. Now each tool declares `retry_safe`, because a retried payment could be sent twice.
+- **Default tools:** an agent may use the default tools plus those the admin allowed for it. A tool is only a default if the admin says so, because even a read tool can expose personal data.
+- **Hostile output:** the plan was to flag "ignore previous instructions". It is now blocked by default.
+- **One gateway only:** added a database lock, because crash recovery would close the running calls of a second gateway.
 
 ## What I've proven
 
-_Filled in at the end._
+Run all tests with `docker compose run --rm --build tests`. The check numbers are from the build spec.
+
+| # | Feature | Points | Proved by | Checks |
+|---|---|---|---|---|
+| 1 | Tool registry | 4 | `tests/test_registry.py` | 8 |
+| 2 | Policy engine | 10 | `tests/test_policy.py` | 1, 9 |
+| 3 | Idempotency | 10 | `tests/test_idempotency.py` | 2 |
+| 4 | Retries | 6 | `tests/test_retries.py` | 3, 4 |
+| 5 | Crash safety | 10 | `tests/test_crash.py` | 5 |
+| 6 | Tamper-evident audit log | 10 | `tests/test_audit.py` | 6, 7 |
+| 7 | Concurrency controls | 10 | `tests/test_concurrency.py` | 10, 11 |
+| 8 | Safety filters | 12 | `tests/test_filters.py` | 12, 13, 14, 15 |
+| | **Total** | **72** | | |
+
+- Part of feature 12 also works: deleting the newest records is caught (check 20, in `tests/test_audit.py`).
+- Check 3 runs with the circuit breaker set very high, because a tool that fails 30% of the time can open it by chance.
+- To be sure the tests can fail, I removed the rate limit lock, the audit lock, the concurrency lock and the `retry_safe` rule, one at a time. Each time, the matching tests failed.
+- Not tested: checks 16-19, 21 and 22, which belong to features that are not built.

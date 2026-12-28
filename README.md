@@ -1,71 +1,87 @@
-# Agent Tool Gateway: solo online build
+# Agent Tool Gateway
 
-You build a backend service **from scratch**, on your own, in one online session of about 3½–4 hours. We stay on the Google Meet call with you the whole time. There's no starter code. You get this brief, three empty templates, and an empty repo.
+A service that sits between AI agents and the tools they call. It checks every call, makes sure the same call never runs twice, retries when that is safe, and records everything in an audit log that shows tampering.
 
-**In numbers:** 13 features worth 100 points. Points count only for features a test proves. Nobody is expected to reach 100, and in this time frame that's even more true.
+**Status:** features 1-8 are built and tested (72 points). Features 9-13 are not built, except that `/audit/verify` also catches deleted newest records.
 
-Use AI coding tools as much as you like. We're testing how you direct and check them, and whether what you ship is correct and proven.
+- [`docs/API.md`](docs/API.md): endpoints, errors and the tool contract
+- [`docs/DESIGN.md`](docs/DESIGN.md): how it works, why, and which test proves each feature
+- [`docs/AI-LOG.md`](docs/AI-LOG.md): what the AI got wrong and how it was caught
 
-## What's in this folder
+## How to run
 
-| File | What it is | Time |
-|---|---|---|
-| `brief/1-overview.md` | What you're building, the schedule, the rules | 10 min |
-| `brief/2-build-spec.md` | What the service must do, and how we'll check it | 15 min |
-| `brief/3-session.md` | How the online session works: the call, the chat, check-ins | 5 min |
-| `docs/DESIGN.md` | Template for your design note, due at T+0:45 | — |
-| `docs/API.md` | Template for your API reference. We use it to run our checks. | — |
-| `docs/AI-LOG.md` | Template for your AI log. Fill it in as you go. | — |
+You need Docker. This starts the gateway, Postgres and the stub tools:
 
-Copy the `docs/` folder into your repo and fill the templates in there.
+```sh
+docker compose up --build
+```
 
-Times are given as **T+h:mm** from the moment we start the call.
+- Gateway: http://localhost:8000 (check `/health`)
+- Stub tools: http://localhost:9000
+- Postgres: `localhost:5433`
 
-## Your first 45 minutes
+Try a call:
 
-| Time | Do this |
-|---|---|
-| T+0:00–0:30 | Read the three brief files in order. Post questions in the Meet chat as they come up. |
-| T+0:30–0:45 | Write `docs/DESIGN.md`: one page of bullets, not polished prose. Commit it and say "design in" in the chat. |
-| T+0:45 | Short check-in: you walk us through the design note on screen share, 5–10 minutes. |
-| After the check-in | Set up the project and build. |
+```sh
+curl -X POST http://localhost:8000/calls \
+  -H 'X-Agent-ID: agent-1' -H 'Idempotency-Key: my-first-call' \
+  -H 'Content-Type: application/json' \
+  -d '{"tool": "echo", "input": {"message": "hello"}}'
+```
 
-Design first, code second. Don't start the project setup before your design note is in.
+Settings are environment variables, listed in `docker-compose.yml` and `gateway/config.py`. The keys and passwords there are for local use only.
 
-## What you need on your machine
+If you ran an older version, first run `docker compose down -v`. It deletes the local database, because there are no migrations yet.
 
-- A stable connection, Google Meet in a browser, and a working mic and camera
-- Screen sharing allowed for your browser (check this before the session)
-- Docker Desktop, running
-- Git, and access to the repo we share with you
-- Your editor, plus Python 3.11 or later if you want to run code outside Docker
-- Your AI coding tool, for example Claude Code. Use it freely, but not in the final live session.
+## How to test
 
-## What your first working setup should have
+```sh
+docker compose run --rm --build tests
+```
 
-Before you start on features, get to this point and commit it:
+- 211 tests, about 30 seconds.
+- They use their own databases, gateways and stub tools, so they do not touch the running ones.
+- The gateway and stubs are real processes. The crash tests kill the gateway with SIGKILL during a call.
 
-- **One command starts everything:** your gateway, Postgres and your stub tools.
-- **A health endpoint**, so you can see it's up.
-- **One command runs your tests.**
-- **Settings come from environment variables:** database address, timeouts, retry count, rate limit.
+## Decisions and trade-offs
 
-Keep this to about 20–30 minutes. Time is tight.
+- **After a crash, never run a call again.** We cannot know if the tool acted, so the call ends as `failed` with `outcome_unknown: true`. *Trade-off:* some calls that never reached the tool are also reported this way.
+- **Retry only when it is safe.** Each tool must say if it is `retry_safe`. If "send $10 to Bob" times out, a retry could pay twice, so we stop and say we do not know. *Trade-off:* these tools get fewer retries than the brief asks for.
+- **Every call needs an idempotency key.** *Trade-off:* a little more work for the agent, but no call is unprotected.
+- **Same key, different input: 409.** Returning the old result would hide a bug.
+- **Sliding window rate limit.** Never more than 10 calls in any 60 seconds. *Trade-off:* it counts rows for each call, which costs more than a fixed window.
+- **Tool full: 503 straight away, no queue.** *Trade-off:* more rejections in short bursts.
+- **Tools are blocked by default,** except the basic tools the admin marks as safe for everyone.
+- **Suspicious input and hostile output are blocked by default.** The admin can choose `flag` for a tool. *Trade-off:* some harmless text is blocked too.
+- **Our own simple filters, not a detection library.** Fast and easy to explain. *Trade-off:* reworded attacks get through.
+- **Everything is in Postgres, and only one gateway can run.** Simple, and it survives a crash. *Trade-off:* no second gateway for more load or for backup.
 
-## What you hand in at the end
+## What I cut, and why
 
-- Your repo, pushed, with its full git history
-- Everything starts with one command
-- Tests pass with one command
-- `docs/DESIGN.md`, `docs/API.md` and `docs/AI-LOG.md`, filled in
-- A `README.md` of your own, with these sections:
-  - **How to run**
-  - **How to test**
-  - **Decisions and trade-offs**
-  - **What I cut, and why**
-  - **Performance numbers:** what you measured and how (or why you skipped it)
-  - **What I'd do before production**
+I chose to prove the core well instead of building everything halfway.
 
-Short bullets are fine for every section.
+- **9. Background calls and webhooks:** the largest one, and it needs its own crash tests.
+- **10. Human approval:** next on my list. Until then, a destructive tool is only protected by permissions.
+- **11. Tool credentials:** the stub tools do not need any.
+- **12. Audit log at scale:** no paging, and `/audit/verify` reads the whole log each time.
+- **13. Performance target:** not measured.
+- **Status check before a retry:** ask the tool "did my call work?" instead of reporting unknown.
 
-Start with [`brief/1-overview.md`](brief/1-overview.md).
+## Performance numbers
+
+**Not measured, so I claim no numbers.** I used the time for correctness.
+
+- **What I expect to slow down first:** every call locks the same audit log row for a moment, so audit writes happen one at a time.
+- **How I would measure it:** 200 calls a second for 5 minutes against `echo`. That needs at least 1,200 agent and tool pairs, because of the limit of 10 calls a minute. Then compare the total time with the tool's own time.
+
+## What I'd do before production
+
+- **Real authentication.** Today an agent is only a header, so one agent can pretend to be another.
+- **Human approval** for risky tools, and encrypted tool credentials.
+- **A dedicated model to detect prompt injection.** Permissions and approval stay, because no detector catches everything.
+- **Protect outgoing traffic.** The URL guard checks an address once, but the tool looks it up again later. Tools should run behind a network rule that blocks internal addresses.
+- **Keep a copy of the audit log's signed end outside the database,** so putting back an old copy of the database is noticed too.
+- **More than one gateway,** with crash recovery that knows which gateway owns each call.
+- **Secrets from a secret manager,** database migrations, and cleaning up old calls.
+- **Metrics and alerts,** for example when a circuit opens or the audit check fails. Today the time per tool is only in the logs.
+- **A load test.**
