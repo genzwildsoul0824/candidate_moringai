@@ -20,10 +20,10 @@ Base URL: `http://localhost:8000`. Start everything with `docker compose up --bu
 | Method and path | Who | What |
 |---|---|---|
 | `GET /health` | Anyone | 200 when the gateway and database are up, otherwise 503 |
-| `GET /tools` | Agent | Lists the registered tools |
+| `GET /tools` | Agent | Lists the registered tools and whether this agent may use each one |
 | `PUT /admin/tools/{name}` | Admin | Registers a tool (201) or replaces its settings (200) |
 | `POST /calls` | Agent | Runs a tool and waits for its result |
-| `PUT /admin/agents/{agent_id}/tools/{name}` | Admin | _Planned:_ lets an agent use a tool |
+| `PUT /admin/agents/{agent_id}/tools/{name}` | Admin | Allows or blocks one agent for one tool |
 | `GET /calls/{call_id}` | Agent | _Planned:_ looks up one of the agent's own calls |
 | `GET /audit/verify` | Anyone | _Planned:_ checks the audit chain |
 
@@ -41,10 +41,26 @@ curl -X PUT http://localhost:8000/admin/tools/lookup \
 | `url` | Yes | Where the gateway sends the call |
 | `input_schema` | Yes | JSON Schema, draft 2020-12. `$ref` may only point inside the schema |
 | `retry_safe` | Yes | Whether running the tool twice is harmless. If false, a timeout, dropped connection or 5xx will not be retried |
+| `default_allowed` | No, default false | Every agent may use the tool, unless the admin blocks that agent |
 | `max_concurrency` | No, default 5 | Most calls in flight at once (_enforcement planned_) |
 | `timeout_ms` | No, default `TOOL_TIMEOUT_MS` | Time limit for one attempt |
 
 These tools are registered at startup: `echo`, `slow`, `flaky`, `people`, `hostile`, `delete-record`. See `seed/tools.json`.
+
+### Allow or block an agent
+
+```sh
+curl -X PUT http://localhost:8000/admin/agents/agent-3/tools/slow \
+  -H 'X-Admin-Token: dev-admin-token' -H 'Content-Type: application/json' -d '{"allowed": true}'
+```
+
+- An agent may use the default tools plus the tools the admin allowed for it. Anything else is a 403.
+- `{"allowed": false}` blocks the agent, even from a default tool.
+- At startup, `echo` is a default tool, `agent-1` may use every tool, and `agent-2` may also use `slow` and `flaky`.
+
+### Rate limit
+
+At most `RATE_LIMIT_PER_MINUTE` (default 10) calls per agent per tool in any 60 seconds. Rejected calls do not count.
 
 ### List tools
 
@@ -83,8 +99,8 @@ Every error has the same shape. `call_id` is added once a call has started.
 | Input does not match the schema | 422 | `invalid_input` |
 | Tool failed | 502 | `tool_failed` |
 | Unexpected gateway error | 500 | `internal_error` |
-| Agent may not use the tool | 403 | `tool_not_allowed` (_planned_) |
-| Rate limit reached | 429 | `rate_limited`, with `Retry-After` (_planned_) |
+| Agent may not use the tool | 403 | `tool_not_allowed` |
+| Rate limit reached | 429 | `rate_limited`, with `Retry-After` |
 | Same key, different input | 409 | `idempotency_key_reused` (_planned_) |
 | Tool at capacity | 503 | `tool_busy`, with `Retry-After` (_planned_) |
 | Circuit open | 503 | `circuit_open`, with `Retry-After` (_planned_) |
@@ -124,3 +140,4 @@ Stub tools run at `http://localhost:9000`.
 ## Changelog
 
 - Step 3: health, tool registration, tool listing and basic calls are live.
+- Step 4: permissions, default tools and the rate limit are live. `GET /tools` now includes `allowed`.

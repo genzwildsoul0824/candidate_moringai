@@ -1,4 +1,4 @@
-"""Running a tool call. For now: one attempt, nothing stored (steps 4 and 5 add that)."""
+"""Running a tool call. For now: one attempt, and the result is not stored (step 5)."""
 import asyncio
 import uuid
 
@@ -9,6 +9,7 @@ from pydantic import BaseModel, ConfigDict
 from gateway.auth import AgentId
 from gateway.errors import ApiError
 from gateway.logs import request_id_var
+from gateway.policy import check_permission, check_rate_limit
 from gateway.registry import check_input, get_tool
 
 router = APIRouter()
@@ -42,9 +43,17 @@ async def send_to_tool(client: httpx.AsyncClient, url: str, call_id: str, data: 
 async def create_call(body: CallRequest, request: Request, agent_id: AgentId):
     state = request.app.state
     tool = await get_tool(state.db, body.tool)
+    await check_permission(state.db, agent_id, tool)
     check_input(tool["input_schema"], body.input)
 
     call_id = str(uuid.uuid4())
+    # Committed before the tool is contacted, so no lock is held while the tool works.
+    async with state.db.acquire() as conn, conn.transaction():
+        await check_rate_limit(conn, agent_id, tool["name"], state.settings.rate_limit_per_minute)
+        await conn.execute(
+            """INSERT INTO calls (id, agent_id, tool, admitted_at)
+               VALUES ($1, $2, $3, clock_timestamp())""", call_id, agent_id, tool["name"])
+
     try:
         result = await send_to_tool(state.http, tool["url"], call_id, body.input,
                                     tool["timeout_ms"] or state.settings.tool_timeout_ms)

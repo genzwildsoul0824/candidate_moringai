@@ -4,8 +4,8 @@ Stack: Python 3.12, FastAPI, asyncpg with plain SQL, Postgres. No ORM and no Red
 
 ## 1. Data model
 
-- `tools`: name (PK), url, input_schema, output_schema, filters (JSON config), max_concurrency, timeout_ms, retry_safe (required), risk_level, breaker_state, breaker_failures, breaker_opened_at, probe_call_id
-- `permissions`: (agent_id, tool) PK. Set through an admin endpoint.
+- `tools`: name (PK), url, input_schema, output_schema, filters (JSON config), max_concurrency, timeout_ms, retry_safe (required), default_allowed, risk_level, breaker_state, breaker_failures, breaker_opened_at, probe_call_id
+- `permissions`: (agent_id, tool) PK, allowed. A rule overrides the tool's `default_allowed`; with neither, the answer is 403. Set through an admin endpoint.
 - `calls`: id (PK), agent_id, tool, idempotency_key, input_hash, masked input, state, attempts, masked result, error, outcome_unknown, holds_slot, admitted_at, finished_at. **UNIQUE (agent_id, idempotency_key)**
 - `audit_log`: seq (PK), call_id, agent_id, tool, event, masked input, outcome, attempts, filter actions, timestamps, prev_hash (UNIQUE), hash
 - `audit_head`: a single row with the last seq, its hash, and an HMAC of both
@@ -91,7 +91,7 @@ Steps 5-7 are one transaction, so a rejection leaves no half-admitted call.
 
 ## Changes during the day
 
-_Nothing yet._
+- Permissions: added default tools. An agent may use the default tools plus those the admin allowed for it. A tool is only a default if the admin says so, because even a read tool can expose personal data.
 
 ## What I've proven
 

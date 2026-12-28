@@ -5,7 +5,7 @@ import httpx
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 
-from gateway import calls, registry
+from gateway import calls, policy, registry
 from gateway.config import load_settings
 from gateway.db import connect
 from gateway.errors import install_error_handlers
@@ -35,6 +35,7 @@ app = FastAPI(title="Agent Tool Gateway", lifespan=lifespan)
 app.add_middleware(RequestIdMiddleware)
 install_error_handlers(app)
 app.include_router(registry.router)
+app.include_router(policy.router)
 app.include_router(calls.router)
 
 

@@ -7,7 +7,7 @@ from fastapi import Depends, Header, Request
 
 from gateway.errors import ApiError
 
-_AGENT_ID = re.compile(r"[A-Za-z0-9._:-]{1,128}")
+AGENT_ID_PATTERN = r"[A-Za-z0-9._:-]{1,128}"
 
 
 async def require_admin(request: Request, x_admin_token: Annotated[str, Header()] = "") -> None:
@@ -18,7 +18,7 @@ async def require_admin(request: Request, x_admin_token: Annotated[str, Header()
 
 
 async def require_agent(x_agent_id: Annotated[str, Header()] = "") -> str:
-    if not _AGENT_ID.fullmatch(x_agent_id):
+    if not re.fullmatch(AGENT_ID_PATTERN, x_agent_id):
         raise ApiError(401, "agent_id_required", "A valid X-Agent-ID header is required")
     return x_agent_id
 

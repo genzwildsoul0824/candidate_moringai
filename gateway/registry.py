@@ -37,6 +37,7 @@ class ToolSpec(BaseModel):
     url: str
     input_schema: dict
     retry_safe: StrictBool  # required on purpose: the tool's owner has to decide
+    default_allowed: StrictBool = False  # opt-in: new agents get nothing by accident
     max_concurrency: int = Field(default=5, ge=1, le=1000)
     timeout_ms: int | None = Field(default=None, ge=1, le=600_000)
 
@@ -91,30 +92,36 @@ async def get_tool(db, name: str) -> asyncpg.Record:
 
 
 _INSERT = """
-    INSERT INTO tools (name, url, input_schema, retry_safe, max_concurrency, timeout_ms)
-    VALUES ($1, $2, $3, $4, $5, $6)
+    INSERT INTO tools (name, url, input_schema, retry_safe, default_allowed,
+                       max_concurrency, timeout_ms)
+    VALUES ($1, $2, $3, $4, $5, $6, $7)
 """
 _UPSERT = _INSERT + """
     ON CONFLICT (name) DO UPDATE SET
         url = excluded.url, input_schema = excluded.input_schema,
-        retry_safe = excluded.retry_safe, max_concurrency = excluded.max_concurrency,
-        timeout_ms = excluded.timeout_ms, updated_at = now()
+        retry_safe = excluded.retry_safe, default_allowed = excluded.default_allowed,
+        max_concurrency = excluded.max_concurrency, timeout_ms = excluded.timeout_ms, updated_at = now()
     RETURNING *, (xmax = 0) AS created
 """
 
 
 def _values(name: str, spec: ToolSpec) -> tuple:
     return (name, spec.url, spec.input_schema, spec.retry_safe,
-            spec.max_concurrency, spec.timeout_ms)
+            spec.default_allowed, spec.max_concurrency, spec.timeout_ms)
 
 
 async def load_seed(db, path: str) -> None:
-    """Adds missing tools only, so changes made through the API survive a restart."""
+    """Adds missing tools and rules only, so changes made through the API survive a restart."""
     with open(path, encoding="utf-8") as f:
         seed = json.load(f)
     for name, spec in seed["tools"].items():
         await db.execute(_INSERT + " ON CONFLICT (name) DO NOTHING",
                          *_values(name, ToolSpec.model_validate(spec)))
+    for agent_id, tools in seed["permissions"].items():
+        for tool in tools:
+            await db.execute(
+                """INSERT INTO permissions (agent_id, tool, allowed) VALUES ($1, $2, true)
+                   ON CONFLICT DO NOTHING""", agent_id, tool)
 
 
 def _public(tool) -> dict:
@@ -126,11 +133,16 @@ def _public(tool) -> dict:
 @router.put("/admin/tools/{name}", dependencies=[Depends(require_admin)])
 async def put_tool(name: ToolName, spec: ToolSpec, request: Request):
     tool = await request.app.state.db.fetchrow(_UPSERT, *_values(name, spec))
-    return JSONResponse({**_public(tool), "url": tool["url"]},
+    return JSONResponse({**_public(tool), "url": tool["url"],
+                         "default_allowed": tool["default_allowed"]},
                         status_code=201 if tool["created"] else 200)
 
 
 @router.get("/tools")
 async def list_tools(request: Request, agent_id: AgentId):
-    tools = await request.app.state.db.fetch("SELECT * FROM tools ORDER BY name")
-    return {"tools": [_public(t) for t in tools]}
+    """Every registered tool, and whether this agent may use it."""
+    tools = await request.app.state.db.fetch(
+        """SELECT t.*, coalesce(p.allowed, t.default_allowed) AS allowed
+           FROM tools t LEFT JOIN permissions p ON p.tool = t.name AND p.agent_id = $1
+           ORDER BY t.name""", agent_id)
+    return {"tools": [{**_public(t), "allowed": t["allowed"]} for t in tools]}

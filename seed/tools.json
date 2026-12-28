@@ -15,7 +15,8 @@
         "additionalProperties": false
       },
       "retry_safe": true,
-      "max_concurrency": 50
+      "max_concurrency": 50,
+      "default_allowed": true
     },
     "slow": {
       "url": "http://stubs:9000/slow",
@@ -80,5 +81,18 @@
       },
       "retry_safe": false
     }
+  },
+  "permissions": {
+    "agent-1": [
+      "slow",
+      "flaky",
+      "people",
+      "hostile",
+      "delete-record"
+    ],
+    "agent-2": [
+      "slow",
+      "flaky"
+    ]
   }
 }

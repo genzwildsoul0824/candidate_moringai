@@ -10,14 +10,17 @@ from gateway.logs import request_id_var
 
 
 class ApiError(Exception):
-    def __init__(self, status: int, code: str, message: str, details=None, **extra):
+    def __init__(self, status: int, code: str, message: str, details=None, headers=None,
+                 **extra):
         super().__init__(message)
         self.status, self.code, self.message = status, code, message
         self.details = details
+        self.headers = headers
         self.extra = extra  # more top-level fields, such as call_id
 
 
-def error_response(status: int, code: str, message: str, details=None, **extra) -> JSONResponse:
+def error_response(status: int, code: str, message: str, details=None, headers=None,
+                   **extra) -> JSONResponse:
     return JSONResponse(
         {
             "error": {"code": code, "message": message, "details": details},
@@ -25,13 +28,14 @@ def error_response(status: int, code: str, message: str, details=None, **extra) 
             **extra,
         },
         status_code=status,
+        headers=headers,
     )
 
 
 def install_error_handlers(app: FastAPI) -> None:
     @app.exception_handler(ApiError)
     async def on_api_error(_: Request, e: ApiError):
-        return error_response(e.status, e.code, e.message, e.details, **e.extra)
+        return error_response(e.status, e.code, e.message, e.details, e.headers, **e.extra)
 
     @app.exception_handler(RequestValidationError)
     async def on_bad_request(_: Request, e: RequestValidationError):
