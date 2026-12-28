@@ -8,6 +8,7 @@ Stack: Python 3.12, FastAPI, asyncpg with plain SQL, Postgres. No ORM and no Red
 - `permissions`: (agent_id, tool) PK, allowed. A rule overrides the tool's `default_allowed`; with neither, the answer is 403. Set through an admin endpoint.
 - `calls`: id (PK), agent_id, tool, idempotency_key, input_hash, masked input, state, attempts, result, error, filter actions, outcome_unknown, holds_slot, pending_input, approval_expires_at, admitted_at, finished_at. **UNIQUE (agent_id, idempotency_key)**
 - `audit_log`: seq (PK), call_id, agent_id, tool, masked input, outcome, detail, approver, masked output, attempts, filter actions, timestamps, prev_hash (UNIQUE), hash
+- `approvers`: name (PK), token_hash (UNIQUE)
 - `audit_head`: a single row with the last seq, its hash, and an HMAC of both
 
 ## 2. Rate limit
@@ -90,11 +91,11 @@ Steps 5-7 are one transaction, so a rejection leaves no half-admitted call.
 **Built: 10, human approval**
 
 - Approval is a state of the call, not a separate table, so one row lock settles two decisions at once, or a decision and the expiry.
-- Approving needs the admin token and a name. The agent that made the call is refused, and that is audited.
+- Each approver has their own token, created by the admin. The database keeps only its hash. The name in the audit log comes from the token, so it cannot be made up, and the admin token cannot approve. The agent that made the call is refused, and that is audited.
 - Permission, breaker and cap are checked again at approval, because they may have changed since.
 - The audit log and `calls.input` are masked, but the tool needs the real input. It is kept in `pending_input` only until the decision.
 - A waiting call survives a crash. Calls that expire while the gateway is down are rejected after it starts.
-- Known limit: approvers share one admin token, so the name is not proven.
+- Known limits: approver tokens do not expire on their own, and the admin can create approvers, so the admin must be trusted.
 
 Not built. This is how the others would fit:
 
@@ -115,6 +116,7 @@ Not built. This is how the others would fit:
 - **Default tools:** an agent may use the default tools plus those the admin allowed for it. A tool is only a default if the admin says so, because even a read tool can expose personal data.
 - **Hostile output:** the plan was to flag "ignore previous instructions". It is now blocked by default.
 - **Approvals:** planned as a separate table, built as a state of the call, which is simpler and needs only one lock.
+- **Approver tokens:** at first approvers shared the admin token and typed their name. Now each has their own token.
 - **One gateway only:** added a database lock, because crash recovery would close the running calls of a second gateway.
 
 ## What I've proven

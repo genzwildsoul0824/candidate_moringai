@@ -11,7 +11,7 @@ Base URL: `http://localhost:8000`. Start everything with `docker compose up --bu
 | `X-Agent-ID` | Agents, required | Who is calling. 1-128 characters: letters, digits, `. _ : -` |
 | `X-Admin-Token` | `/admin/...`, required | The `ADMIN_TOKEN` setting. Local default: `dev-admin-token` |
 | `Idempotency-Key` | `POST /calls`, required | Same key, same call. 1-200 visible ASCII characters, chosen by the agent. Belongs to one agent |
-| `X-Approver-ID` | Approving or rejecting, required | The person who decides. Same format as an agent ID |
+| `X-Approver-Token` | `/approvals...`, required | Says which person is deciding. Created by the admin |
 | `X-Request-ID` | Anyone, optional | Returned on every response and written on every log line. Created if missing |
 
 ### Endpoints
@@ -24,9 +24,11 @@ Base URL: `http://localhost:8000`. Start everything with `docker compose up --bu
 | `POST /calls` | Agent | Runs a tool and waits for its result |
 | `PUT /admin/agents/{agent_id}/tools/{name}` | Admin | Allows or blocks one agent for one tool |
 | `GET /calls/{call_id}` | Agent | Looks up one of the agent's own calls |
-| `GET /admin/approvals` | Admin | Lists the calls that wait for approval |
-| `POST /admin/calls/{call_id}/approve` | Admin | Approves a call, which then runs (202) |
-| `POST /admin/calls/{call_id}/reject` | Admin | Rejects a call (200) |
+| `PUT /admin/approvers/{name}` | Admin | Creates an approver, or replaces their token (201) |
+| `DELETE /admin/approvers/{name}` | Admin | Removes an approver |
+| `GET /approvals` | Approver | Lists the calls that wait for approval |
+| `POST /approvals/{call_id}/approve` | Approver | Approves a call, which then runs (202) |
+| `POST /approvals/{call_id}/reject` | Approver | Rejects a call (200) |
 | `GET /audit/verify` | Anyone | Checks the audit chain |
 
 ### Register a tool
@@ -139,7 +141,7 @@ Every error has the same shape. `call_id` is added once a call has started.
 | Agent decides on its own call | 403 | `self_approval` |
 | Call was rejected, or not approved in time | 403 | `approval_rejected`, `approval_expired` |
 | Approving or rejecting a call that no longer waits | 409 | `already_decided`, `approval_expired` |
-| Missing or bad `X-Approver-ID` | 400 | `approver_id_required` |
+| Missing or wrong approver token | 401 | `approver_token_required` |
 | Unexpected gateway error | 500 | `internal_error` |
 | Agent may not use the tool | 403 | `tool_not_allowed` |
 | Rate limit reached | 429 | `rate_limited`, with `Retry-After` |
@@ -184,19 +186,22 @@ Every error has the same shape. `call_id` is added once a call has started.
 A call to a destructive tool, such as `delete-record`, is not run. It answers 202 with `"status": "pending_approval"` and `approval_expires_at`. A person then decides:
 
 ```sh
-curl http://localhost:8000/admin/approvals -H 'X-Admin-Token: dev-admin-token'
+# 1. Once: the admin creates an approver. The token is shown only now.
+curl -X PUT http://localhost:8000/admin/approvers/alice -H 'X-Admin-Token: dev-admin-token'
 
-curl -X POST http://localhost:8000/admin/calls/<call_id>/approve \
-  -H 'X-Admin-Token: dev-admin-token' -H 'X-Approver-ID: alice'
+# 2. The approver sees what is waiting, and decides.
+curl http://localhost:8000/approvals -H 'X-Approver-Token: <token>'
+curl -X POST http://localhost:8000/approvals/<call_id>/approve -H 'X-Approver-Token: <token>'
 ```
 
 - Use `/reject` instead of `/approve` to refuse. The agent sees the outcome with `GET /calls/{call_id}`, or by sending the same key again.
-- **The agent that made the call cannot decide on it:** 403 `self_approval`, if its ID is sent as `X-Approver-ID` or `X-Agent-ID`.
+- **The agent that made the call cannot decide on it:** 403 `self_approval`, if it sends its `X-Agent-ID`, or a token whose approver has the agent's name.
+- Without a valid token: 401 `approver_token_required`. The admin token cannot approve.
 - **Nobody decides within `APPROVAL_TTL_MS`** (default 10 minutes): the call is rejected, and the tool never runs. To test it quickly, start with `APPROVAL_TTL_MS=3000 docker compose up`.
 - The same key answers 403 `approval_rejected` or `approval_expired` for a rejected call.
 - Permission, cap and circuit breaker are checked again at approval. If one of them refuses (403 or 503), the call keeps waiting and can be approved again.
 - Approvals, rejections, expiries and refused self-approvals are all audited, with the approver's name.
-- `GET /admin/approvals` shows the real, unmasked input, so a person knows what they approve.
+- `GET /approvals` shows the real, unmasked input, so a person knows what they approve.
 
 ### Crash and restart
 
@@ -260,3 +265,4 @@ Stub tools run at `http://localhost:9000`.
 - Step 8: safety filters are live. Responses now include `filter_actions`.
 - Step 9: the concurrency cap and circuit breaker are live.
 - Human approval is live. Registering a tool now needs `risk_level`, and `delete-record` waits for approval.
+- Each approver now has their own token. Approvals moved from `/admin/calls/...` to `/approvals/...`, and `X-Approver-ID` is gone.

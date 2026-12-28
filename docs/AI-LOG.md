@@ -93,5 +93,6 @@ All URLs in a call are checked at the same time, and a new test covers it.
 - **New agents get a set of basic tools.** The AI suggested blocking everything by default. I wanted basic tools such as search to work straight away, so the admin can now mark a tool as a default.
 - **Block "ignore previous instructions" in tool output.** The AI wanted to return it with a warning. I disagreed, because it is a harmful prompt on purpose. It is now blocked by default.
 - **A simple filter now, a strong one in production.** I asked about dedicated detection libraries. We chose our own patterns for this session and noted what they miss.
+- **A separate token for each approver.** The AI's first version let everyone approve with one shared admin token and a typed name, and it advised leaving that for production. I asked to fix it now, so the audit log shows who really approved.
 
 The AI proposed these, and I agreed after discussing each one: admin-only tool registration, a required idempotency key, no re-run after a crash, a sliding window for the rate limit, a 409 for the same key with different input, and an immediate 503 when a tool is full.

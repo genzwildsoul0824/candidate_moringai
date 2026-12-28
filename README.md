@@ -39,7 +39,7 @@ If you ran an older version, first run `docker compose down -v`. It deletes the 
 docker compose run --rm --build tests
 ```
 
-- 237 tests, about 30 seconds.
+- 241 tests, about 30 seconds.
 - They use their own databases, gateways and stub tools, so they do not touch the running ones.
 - The gateway and stubs are real processes. The crash tests kill the gateway with SIGKILL during a call.
 
@@ -77,7 +77,7 @@ I chose to prove the core well instead of building everything halfway.
 ## What I'd do before production
 
 - **Real authentication.** Today an agent is only a header, so one agent can pretend to be another.
-- **A login for each approver.** Today everyone who approves shares one admin token and types their own name.
+- **A real login for approvers,** such as company accounts. Today each one has a secret token that never expires, though the admin can replace or delete it.
 - **Encrypted tool credentials,** and encryption for input that waits for approval.
 - **A dedicated model to detect prompt injection.** Permissions and approval stay, because no detector catches everything.
 - **Protect outgoing traffic.** The URL guard checks an address once, but the tool looks it up again later. Tools should run behind a network rule that blocks internal addresses.

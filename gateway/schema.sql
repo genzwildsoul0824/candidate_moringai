@@ -82,3 +82,10 @@ CREATE TABLE IF NOT EXISTS audit_head (
     hash     text NOT NULL,
     mac      text NOT NULL
 );
+
+-- People who may decide on calls. Only a hash is kept, so a stolen database holds no tokens.
+CREATE TABLE IF NOT EXISTS approvers (
+    name       text PRIMARY KEY,
+    token_hash text NOT NULL UNIQUE,
+    created_at timestamptz NOT NULL DEFAULT now()
+);
